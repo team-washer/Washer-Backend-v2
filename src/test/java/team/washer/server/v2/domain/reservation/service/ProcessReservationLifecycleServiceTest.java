@@ -92,6 +92,7 @@ class ProcessReservationLifecycleServiceTest {
                 LocalDateTime.of(2026, 9, 22, 9, 0),
                 LocalDateTime.of(2026, 9, 22, 10, 0),
                 longRunning,
+                false,
                 false);
     }
 
@@ -443,6 +444,30 @@ class ProcessReservationLifecycleServiceTest {
                     "W-2F-L1",
                     LocalDateTime.of(2026, 9, 22, 9, 0),
                     LocalDateTime.of(2026, 9, 22, 10, 0),
+                    false,
+                    true,
+                    false)));
+            when(reconciliationTracker.isDue(eq(2L), eq(true), any())).thenReturn(false);
+
+            // When
+            processReservationLifecycleService.execute();
+
+            // Then
+            verify(reconciliationTracker).isDue(eq(2L), eq(true), any());
+        }
+
+        @Test
+        @DisplayName("일시정지 중인 예약은 30초 간격 조회가 필요하다고 보정 주기 판단에 넘긴다")
+        void it_passes_paused_as_polling_required() {
+            // Given
+            when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenReturn(Set.of());
+            when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
+            when(reservationLifecycleProcessor.findRunningTargets()).thenReturn(List.of(new RunningTarget(2L,
+                    "device-2",
+                    "W-2F-L1",
+                    LocalDateTime.of(2026, 9, 22, 9, 0),
+                    LocalDateTime.of(2026, 9, 22, 10, 0),
+                    false,
                     false,
                     true)));
             when(reconciliationTracker.isDue(eq(2L), eq(true), any())).thenReturn(false);

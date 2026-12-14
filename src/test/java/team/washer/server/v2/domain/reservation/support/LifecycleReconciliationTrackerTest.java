@@ -66,7 +66,7 @@ class LifecycleReconciliationTrackerTest {
         }
 
         @Test
-        @DisplayName("event 기반 처리 중이어도 중단 의심 예약은 30초 간격으로 조회한다")
+        @DisplayName("event 기반 처리 중이어도 중단 의심·일시정지 예약은 30초 간격으로 조회한다")
         void it_keeps_polling_interval_for_pending_interruption() {
             // Given
             when(eventDrivenPolicy.isEnabled()).thenReturn(true);

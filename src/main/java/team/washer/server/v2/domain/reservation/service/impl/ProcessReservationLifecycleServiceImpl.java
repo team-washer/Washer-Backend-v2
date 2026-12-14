@@ -156,8 +156,11 @@ public class ProcessReservationLifecycleServiceImpl implements ProcessReservatio
             if (queriedReservationIds.contains(target.reservationId())) {
                 continue;
             }
-            final var trigger = resolveTrigger(target
-                    .reservationId(), target.deviceId(), target.interruptionPending(), triggeredDeviceIds, now);
+            final var trigger = resolveTrigger(target.reservationId(),
+                    target.deviceId(),
+                    target.interruptionPending() || target.paused(),
+                    triggeredDeviceIds,
+                    now);
             if (trigger == null) {
                 continue;
             }
@@ -197,7 +200,7 @@ public class ProcessReservationLifecycleServiceImpl implements ProcessReservatio
      */
     private String resolveTrigger(Long reservationId,
             String deviceId,
-            boolean interruptionPending,
+            boolean pollingRequired,
             Set<String> triggeredDeviceIds,
             LocalDateTime now) {
         if (triggeredDeviceIds.contains(deviceId)) {
@@ -206,7 +209,7 @@ public class ProcessReservationLifecycleServiceImpl implements ProcessReservatio
         if (reconciliationTracker.isEventDue(reservationId, now)) {
             return TRIGGER_EVENT;
         }
-        return reconciliationTracker.isDue(reservationId, interruptionPending, now) ? TRIGGER_RECONCILIATION : null;
+        return reconciliationTracker.isDue(reservationId, pollingRequired, now) ? TRIGGER_RECONCILIATION : null;
     }
 
     /**

@@ -34,6 +34,7 @@ class LongRunningReservationMonitorTest {
                 NOW.minusHours(3),
                 NOW.minusHours(1),
                 true,
+                false,
                 false);
     }
 

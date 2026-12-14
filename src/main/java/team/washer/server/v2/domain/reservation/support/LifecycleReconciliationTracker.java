@@ -19,7 +19,8 @@ import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsEventDrive
  * webhook event 기반 처리가 꺼져 있으면 기존과 같이 예약마다 30초 간격으로 조회한다. 켜져 있으면 event가 상태 변화를
  * 알려 주므로 보정
  * 주기({@link SmartThingsEventDrivenPolicy#reconciliationInterval()})마다만 조회한다. 다만
- * 중단 의심 횟수가 쌓인 예약은 기존 연속 감지 정책과 같은 간격으로 확인하도록 30초 간격을 유지한다.
+ * 중단 의심 횟수가 쌓였거나 일시정지 중인 예약은 기존 연속 감지·일시정지 시간 초과 정책과 같은 간격으로 확인하도록 30초 간격을
+ * 유지한다. 일시정지 중에는 상태가 바뀌지 않아 event가 오지 않으므로 보정 주기로만 조회하면 시간 초과 취소가 늦어지기 때문이다.
  * </p>
  * <p>
  * 새 event가 온 예약은 보정 주기와 관계없이 조회하되, 직전 조회 후 {@link #EVENT_MIN_INTERVAL}이 지나야
@@ -35,7 +36,7 @@ import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsEventDrive
 @RequiredArgsConstructor
 public class LifecycleReconciliationTracker {
 
-    /** event 기반 처리가 꺼졌거나 중단 확인 중일 때의 조회 간격 */
+    /** event 기반 처리가 꺼졌거나 중단 확인·일시정지 중일 때의 조회 간격 */
     public static final Duration POLLING_INTERVAL = Duration.ofSeconds(30);
     /** 새 event로 다시 조회하기까지의 최소 간격 */
     public static final Duration EVENT_MIN_INTERVAL = Duration.ofSeconds(10);
@@ -67,17 +68,17 @@ public class LifecycleReconciliationTracker {
      *
      * @param reservationId
      *            예약 ID
-     * @param interruptionPending
-     *            중단 의심 횟수가 쌓여 연속 감지를 이어가야 하는지 여부
+     * @param pollingRequired
+     *            중단 의심 횟수가 쌓였거나 일시정지 중이어서 30초 간격 조회를 유지해야 하는지 여부
      * @param now
      *            현재 시각
      */
-    public boolean isDue(Long reservationId, boolean interruptionPending, LocalDateTime now) {
+    public boolean isDue(Long reservationId, boolean pollingRequired, LocalDateTime now) {
         final var last = lastQueriedAt.get(reservationId);
         if (last == null) {
             return true;
         }
-        final var interval = eventDrivenPolicy.isEnabled() && !interruptionPending
+        final var interval = eventDrivenPolicy.isEnabled() && !pollingRequired
                 ? eventDrivenPolicy.reconciliationInterval()
                 : POLLING_INTERVAL;
         return !now.isBefore(last.plus(interval));
