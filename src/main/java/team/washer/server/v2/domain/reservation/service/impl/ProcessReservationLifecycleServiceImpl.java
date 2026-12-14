@@ -201,6 +201,9 @@ public class ProcessReservationLifecycleServiceImpl implements ProcessReservatio
             Set<String> triggeredDeviceIds,
             LocalDateTime now) {
         if (triggeredDeviceIds.contains(deviceId)) {
+            reconciliationTracker.markEventTriggered(reservationId);
+        }
+        if (reconciliationTracker.isEventDue(reservationId, now)) {
             return TRIGGER_EVENT;
         }
         return reconciliationTracker.isDue(reservationId, interruptionPending, now) ? TRIGGER_RECONCILIATION : null;

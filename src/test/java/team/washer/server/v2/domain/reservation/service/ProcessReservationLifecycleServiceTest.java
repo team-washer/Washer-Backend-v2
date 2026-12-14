@@ -333,6 +333,7 @@ class ProcessReservationLifecycleServiceTest {
             // Given
             var status = buildDeviceStatus("2026-01-26T16:00:00Z");
             when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenReturn(Set.of("device-1", "device-2"));
+            when(reconciliationTracker.isEventDue(anyLong(), any())).thenReturn(true);
             when(reservationLifecycleProcessor.findReservedTargets())
                     .thenReturn(List.of(new LifecycleTarget(1L, "device-1")));
             when(reservationLifecycleProcessor.findRunningTargets())
@@ -343,6 +344,8 @@ class ProcessReservationLifecycleServiceTest {
             processReservationLifecycleService.execute();
 
             // Then
+            verify(reconciliationTracker).markEventTriggered(1L);
+            verify(reconciliationTracker).markEventTriggered(2L);
             verify(reconciliationTracker, never()).isDue(anyLong(), anyBoolean(), any());
             verify(deviceObservationSupport).observe("device-1", null, "event");
             verify(deviceObservationSupport).observe("device-2", LocalDateTime.of(2026, 9, 22, 9, 0), "event");
@@ -358,6 +361,7 @@ class ProcessReservationLifecycleServiceTest {
             // Given
             var status = buildDeviceStatus("2026-01-26T16:00:00Z");
             when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenReturn(Set.of("device-1"));
+            when(reconciliationTracker.isEventDue(eq(1L), any())).thenReturn(true);
             when(reservationLifecycleProcessor.findReservedTargets())
                     .thenReturn(List.of(new LifecycleTarget(1L, "device-1")));
             when(reservationLifecycleProcessor.findRunningTargets())
@@ -370,6 +374,24 @@ class ProcessReservationLifecycleServiceTest {
             // Then
             verify(deviceObservationSupport, times(1)).observe(any(), any(), any());
             verify(reservationLifecycleProcessor, never()).processRunningToCompleted(anyLong(), any());
+        }
+
+        @Test
+        @DisplayName("새 event가 왔어도 최소 조회 간격이 지나지 않았으면 이번 주기에는 조회하지 않는다")
+        void it_defers_event_within_min_interval() {
+            // Given
+            when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenReturn(Set.of("device-2"));
+            when(reconciliationTracker.isDue(anyLong(), anyBoolean(), any())).thenReturn(false);
+            when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
+            when(reservationLifecycleProcessor.findRunningTargets())
+                    .thenReturn(List.of(buildRunningTarget(2L, "device-2", false)));
+
+            // When
+            processReservationLifecycleService.execute();
+
+            // Then
+            verify(reconciliationTracker).markEventTriggered(2L);
+            verify(deviceObservationSupport, never()).observe(any(), any(), any());
         }
 
         @Test

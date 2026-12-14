@@ -78,6 +78,42 @@ class LifecycleReconciliationTrackerTest {
     }
 
     @Nested
+    @DisplayName("isEventDue 메서드는")
+    class Describe_isEventDue {
+
+        @Test
+        @DisplayName("새 event가 기록되지 않은 예약이면 조회 차례로 보지 않는다")
+        void it_is_not_due_without_event() {
+            assertThat(tracker.isEventDue(1L, NOW)).isFalse();
+        }
+
+        @Test
+        @DisplayName("직전 조회 후 10초가 지나야 조회하고, 그 전에는 event를 남겨 둔다")
+        void it_waits_min_interval_and_keeps_event() {
+            // Given
+            tracker.recordQueried(1L, NOW);
+            tracker.markEventTriggered(1L);
+
+            // When & Then
+            assertThat(tracker.isEventDue(1L, NOW.plusSeconds(9))).isFalse();
+            assertThat(tracker.isEventDue(1L, NOW.plusSeconds(10))).isTrue();
+        }
+
+        @Test
+        @DisplayName("조회하면 남아 있던 event 기록을 지운다")
+        void it_clears_event_after_query() {
+            // Given
+            tracker.markEventTriggered(1L);
+
+            // When
+            tracker.recordQueried(1L, NOW);
+
+            // Then
+            assertThat(tracker.isEventDue(1L, NOW.plusMinutes(1))).isFalse();
+        }
+    }
+
+    @Nested
     @DisplayName("retainOnly 메서드는")
     class Describe_retainOnly {
 

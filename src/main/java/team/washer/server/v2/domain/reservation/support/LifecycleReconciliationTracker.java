@@ -22,6 +22,11 @@ import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsEventDrive
  * 중단 의심 횟수가 쌓인 예약은 기존 연속 감지 정책과 같은 간격으로 확인하도록 30초 간격을 유지한다.
  * </p>
  * <p>
+ * 새 event가 온 예약은 보정 주기와 관계없이 조회하되, 직전 조회 후 {@link #EVENT_MIN_INTERVAL}이 지나야
+ * 조회한다. SmartThings 상태 조회 한도가 기기당 분당 12회라서 event가 몰려도 한 기기를 그보다 자주 조회하지 않기
+ * 위함이다. 간격이 차지 않았으면 event를 버리지 않고 남겨 두었다가 간격이 지난 주기에 조회한다.
+ * </p>
+ * <p>
  * 조회 시각은 조회 성공 여부와 관계없이 기록해 실패한 예약을 매 주기 다시 호출하지 않는다. 인스턴스 메모리에만 두므로 재기동 직후에는
  * 모든 활성 예약을 한 번씩 조회한다.
  * </p>
@@ -32,12 +37,33 @@ public class LifecycleReconciliationTracker {
 
     /** event 기반 처리가 꺼졌거나 중단 확인 중일 때의 조회 간격 */
     public static final Duration POLLING_INTERVAL = Duration.ofSeconds(30);
+    /** 새 event로 다시 조회하기까지의 최소 간격 */
+    public static final Duration EVENT_MIN_INTERVAL = Duration.ofSeconds(10);
 
     private final SmartThingsEventDrivenPolicy eventDrivenPolicy;
     private final Map<Long, LocalDateTime> lastQueriedAt = new ConcurrentHashMap<>();
+    private final Set<Long> eventPendingReservationIds = ConcurrentHashMap.newKeySet();
 
     /**
-     * 예약의 기기 상태를 이번 주기에 조회할 차례인지 반환한다.
+     * 예약의 기기에 새 event가 왔음을 기록한다. 다음에 조회할 때까지 유지된다.
+     */
+    public void markEventTriggered(Long reservationId) {
+        eventPendingReservationIds.add(reservationId);
+    }
+
+    /**
+     * 새 event를 반영하려고 예약의 기기 상태를 이번 주기에 조회할 차례인지 반환한다.
+     */
+    public boolean isEventDue(Long reservationId, LocalDateTime now) {
+        if (!eventPendingReservationIds.contains(reservationId)) {
+            return false;
+        }
+        final var last = lastQueriedAt.get(reservationId);
+        return last == null || !now.isBefore(last.plus(EVENT_MIN_INTERVAL));
+    }
+
+    /**
+     * 예약의 기기 상태를 보정 조회로 이번 주기에 조회할 차례인지 반환한다.
      *
      * @param reservationId
      *            예약 ID
@@ -62,6 +88,7 @@ public class LifecycleReconciliationTracker {
      */
     public void recordQueried(Long reservationId, LocalDateTime now) {
         lastQueriedAt.put(reservationId, now);
+        eventPendingReservationIds.remove(reservationId);
     }
 
     /**
@@ -70,5 +97,6 @@ public class LifecycleReconciliationTracker {
     public void retainOnly(Collection<Long> activeReservationIds) {
         final var active = Set.copyOf(activeReservationIds);
         lastQueriedAt.keySet().removeIf(reservationId -> !active.contains(reservationId));
+        eventPendingReservationIds.removeIf(reservationId -> !active.contains(reservationId));
     }
 }
