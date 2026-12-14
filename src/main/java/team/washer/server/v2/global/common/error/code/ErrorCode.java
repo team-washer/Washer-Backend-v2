@@ -95,7 +95,7 @@ public enum ErrorCode {
                                                                                                                                                                                                                                                             HttpStatus.BAD_GATEWAY,
                                                                                                                                                                                                                                                             "기기 서비스에서 예상하지 못한 응답을 받았습니다. 관리자에게 문의해 주세요."), SMARTTHINGS_QUOTA_EXCEEDED(
                                                                                                                                                                                                                                                                     HttpStatus.SERVICE_UNAVAILABLE,
-                                                                                                                                                                                                                                                                    "기기 서비스 이용 한도를 초과했습니다. 관리자에게 문의해 주세요.");
+                                                                                                                                                                                                                                                                    "기기 서비스 이용이 제한되었습니다. 관리자에게 문의해 주세요.");
 
     private final HttpStatus status;
     private final String message;

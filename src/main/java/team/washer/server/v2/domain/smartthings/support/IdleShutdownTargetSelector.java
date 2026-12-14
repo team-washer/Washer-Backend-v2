@@ -3,6 +3,7 @@ package team.washer.server.v2.domain.smartthings.support;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -96,13 +97,14 @@ public class IdleShutdownTargetSelector {
      * 직접 조회해 확인한 {@code switch} 값을 기록한다. 값이 없으면 기록하지 않는다.
      *
      * @param observedAt
-     *            조회를 시작한 시각. 기록하는 시각을 쓰면 조회 중에 들어온 더 새로운 event를 오래된 관측값이 가릴 수 있다
+     *            조회를 시작한 시각. 기록하는 시각을 쓰면 조회 중에 들어온 더 새로운 event를 오래된 관측값이 가릴 수 있다.
+     *            webhook {@code eventTime}이 초 단위이므로 초 단위로 내려 같은 기준으로 비교한다
      */
     public void recordObservedSwitch(final String deviceId, final String switchValue, final LocalDateTime observedAt) {
         if (deviceId == null || switchValue == null || switchValue.isBlank() || observedAt == null) {
             return;
         }
-        observedSwitches.put(deviceId, new KnownSwitch(switchValue, observedAt));
+        observedSwitches.put(deviceId, new KnownSwitch(switchValue, observedAt.truncatedTo(ChronoUnit.SECONDS)));
     }
 
     private Map<String, KnownSwitch> findLatestSwitchEvents(final List<Machine> candidates) {
@@ -127,8 +129,14 @@ public class IdleShutdownTargetSelector {
             return true;
         }
         final var fromEvent = latestEvents.get(deviceId);
-        final var latest = fromEvent != null && observed.at().isBefore(fromEvent.at()) ? fromEvent : observed;
-        return !latest.isOff();
+        if (fromEvent == null || fromEvent.at().isBefore(observed.at())) {
+            return !observed.isOff();
+        }
+        if (fromEvent.at().isAfter(observed.at())) {
+            return !fromEvent.isOff();
+        }
+        // 같은 초 안의 event와 관측값은 선후를 알 수 없으므로 하나라도 off가 아니면 켜져 있을 수 있다고 본다
+        return !(fromEvent.isOff() && observed.isOff());
     }
 
     /**

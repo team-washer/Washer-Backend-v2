@@ -15,7 +15,12 @@ import team.washer.server.v2.global.common.error.exception.ErrorCodeException;
 import team.washer.server.v2.global.thirdparty.discord.service.DiscordErrorNotificationService;
 
 /**
- * SmartThings API 월 호출 한도 초과({@code 402 Payment Required}) 시 외부 호출을 일시 중단한다.
+ * SmartThings가 {@code 402 Payment Required}를 반환하면 외부 호출을 일시 중단한다.
+ *
+ * <p>
+ * 공식 문서상 402의 원인은 결제 만료, 플랜 구독 없음, 플랜 사용량 한도 초과 세 가지이며, 문서는 플랜 문제가 해결될 때까지
+ * 재시도하지 말고 요청을 멈추라고 안내한다. 이 서버에서는 월 호출 한도 초과가 주된 원인이다.
+ * </p>
  *
  * <p>
  * 한도를 넘긴 뒤에는 모든 호출이 같은 이유로 거절되므로, 402를 받으면 {@link #PAUSE_DURATION} 동안
@@ -78,7 +83,7 @@ public class SmartThingsQuotaGuard {
             pausedUntil = now.plus(PAUSE_DURATION);
             resumeAt = pausedUntil;
         }
-        log.warn("smartthings api quota exceeded, pausing calls resumeAt={} newEpisode={}", resumeAt, newEpisode);
+        log.warn("smartthings api payment required, pausing calls resumeAt={} newEpisode={}", resumeAt, newEpisode);
         if (newEpisode) {
             notifyQuotaExceeded();
         }
@@ -92,12 +97,12 @@ public class SmartThingsQuotaGuard {
         try {
             discordErrorNotificationService.notifyError(new ErrorCodeException(ErrorCode.SMARTTHINGS_QUOTA_EXCEEDED),
                     Map.of("Operation",
-                            "smartthings_api_quota_exceeded",
+                            "smartthings_api_payment_required",
                             "조치 필요",
-                            "SmartThings 요금제 한도 확인. 한도가 풀릴 때까지 " + PAUSE_DURATION.toMinutes()
-                                    + "분 간격으로만 재확인하며 기기 상태 조회와 제어가 실패합니다."));
+                            "SmartThings Developer Console에서 결제·플랜 구독 상태와 API 사용량 확인. 해결될 때까지 "
+                                    + PAUSE_DURATION.toMinutes() + "분 간격으로만 재확인하며 기기 상태 조회와 제어가 실패합니다."));
         } catch (Exception e) {
-            log.error("smartthings quota exceeded alert failed errorType={}", e.getClass().getSimpleName());
+            log.error("smartthings payment required alert failed errorType={}", e.getClass().getSimpleName());
         }
     }
 }

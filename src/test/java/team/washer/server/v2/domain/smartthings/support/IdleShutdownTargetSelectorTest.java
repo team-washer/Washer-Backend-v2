@@ -226,6 +226,40 @@ class IdleShutdownTargetSelectorTest {
             }
 
             @Test
+            @DisplayName("초 단위 event가 같은 초의 밀리초 관측값보다 앞서 보여도 켜짐이면 조회한다")
+            void it_queries_when_event_in_same_second_as_observation_is_on() {
+                // Given
+                final var selector = selector(true);
+                final var secondStart = now();
+                selector.recordObservedSwitch("device-off", "off", secondStart.plusNanos(300_000_000));
+                given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                        .willReturn(List.of(switchEvent("device-off", "on", secondStart)));
+
+                // When
+                final var targets = selector.selectQueryTargets(List.of(offMachine)).targets();
+
+                // Then
+                assertThat(targets).containsExactly(offMachine);
+            }
+
+            @Test
+            @DisplayName("같은 초의 event와 관측값이 모두 off면 조회하지 않는다")
+            void it_skips_when_event_and_observation_in_same_second_are_off() {
+                // Given
+                final var selector = selector(true);
+                final var secondStart = now();
+                selector.recordObservedSwitch("device-off", "off", secondStart.plusNanos(300_000_000));
+                given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                        .willReturn(List.of(switchEvent("device-off", "off", secondStart)));
+
+                // When
+                final var targets = selector.selectQueryTargets(List.of(offMachine)).targets();
+
+                // Then
+                assertThat(targets).isEmpty();
+            }
+
+            @Test
             @DisplayName("같은 시각 event의 값이 갈리면 켜져 있을 수 있다고 보고 조회한다")
             void it_queries_when_latest_events_conflict() {
                 // Given
