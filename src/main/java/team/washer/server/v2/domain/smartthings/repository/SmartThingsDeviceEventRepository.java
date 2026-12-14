@@ -1,13 +1,17 @@
 package team.washer.server.v2.domain.smartthings.repository;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.List;
 
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import team.washer.server.v2.domain.smartthings.entity.SmartThingsDeviceEvent;
+import team.washer.server.v2.domain.smartthings.enums.SmartThingsDeviceEventStatus;
 
 public interface SmartThingsDeviceEventRepository extends JpaRepository<SmartThingsDeviceEvent, Long> {
 
@@ -16,4 +20,25 @@ public interface SmartThingsDeviceEventRepository extends JpaRepository<SmartThi
     @Modifying
     @Query("delete from SmartThingsDeviceEvent e where e.createdAt < :threshold")
     int deleteCreatedBefore(@Param("threshold") LocalDateTime threshold);
+
+    /**
+     * 처리 상태가 같은 event를 저장 순서대로 최대 {@code limit}건 조회한다.
+     */
+    List<SmartThingsDeviceEvent> findByStatusOrderByIdAsc(SmartThingsDeviceEventStatus status, Limit limit);
+
+    /**
+     * 지정한 event 중 아직 {@code from} 상태인 것만 {@code to} 상태로 바꾸고 바뀐 건수를 반환한다. 다른 인스턴스가
+     * 먼저 바꾼 event는 건드리지 않는다.
+     */
+    @Modifying
+    @Query("update SmartThingsDeviceEvent e set e.status = :to where e.id in :ids and e.status = :from")
+    int updateStatusByIdIn(@Param("ids") Collection<Long> ids,
+            @Param("from") SmartThingsDeviceEventStatus from,
+            @Param("to") SmartThingsDeviceEventStatus to);
+
+    /**
+     * 한 기기에서 {@code since} 이후에 발생한 event를 발생 시각 순서대로 조회한다.
+     */
+    List<SmartThingsDeviceEvent> findByDeviceIdAndEventTimeGreaterThanEqualOrderByEventTimeAscIdAsc(String deviceId,
+            LocalDateTime since);
 }

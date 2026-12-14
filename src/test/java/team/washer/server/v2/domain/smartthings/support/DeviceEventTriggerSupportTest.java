@@ -1,0 +1,95 @@
+package team.washer.server.v2.domain.smartthings.support;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.Limit;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import team.washer.server.v2.domain.smartthings.entity.SmartThingsDeviceEvent;
+import team.washer.server.v2.domain.smartthings.enums.SmartThingsDeviceEventStatus;
+import team.washer.server.v2.domain.smartthings.repository.SmartThingsDeviceEventRepository;
+
+@DisplayName("DeviceEventTriggerSupport 클래스의")
+class DeviceEventTriggerSupportTest {
+
+    private SmartThingsDeviceEventRepository deviceEventRepository;
+    private DeviceEventTriggerSupport support;
+
+    @BeforeEach
+    void setUp() {
+        deviceEventRepository = mock(SmartThingsDeviceEventRepository.class);
+        support = new DeviceEventTriggerSupport(deviceEventRepository);
+    }
+
+    private static SmartThingsDeviceEvent event(long id, String deviceId, String capability, String attribute) {
+        var event = SmartThingsDeviceEvent.builder().eventId("event-" + id).deviceId(deviceId).componentId("main")
+                .capability(capability).attribute(attribute).value("value")
+                .eventTime(LocalDateTime.of(2026, 12, 14, 12, 0)).build();
+        ReflectionTestUtils.setField(event, "id", id);
+        return event;
+    }
+
+    @Nested
+    @DisplayName("claimTriggeredDeviceIds 메서드는")
+    class Describe_claimTriggeredDeviceIds {
+
+        @Test
+        @DisplayName("새 event를 PROCESSED로 가져가고 처리 계기 attribute가 있는 기기만 반환한다")
+        void it_claims_and_returns_trigger_devices() {
+            // Given
+            var events = List.of(event(1L, "device-1", "washerOperatingState", "machineState"),
+                    event(2L, "device-2", "washerOperatingState", "completionTime"),
+                    event(3L, "device-3", "switch", "switch"));
+            when(deviceEventRepository.findByStatusOrderByIdAsc(eq(SmartThingsDeviceEventStatus.RECEIVED),
+                    any(Limit.class))).thenReturn(events);
+            when(deviceEventRepository.updateStatusByIdIn(List.of(1L, 2L, 3L),
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    SmartThingsDeviceEventStatus.PROCESSED)).thenReturn(3);
+
+            // When
+            var deviceIds = support.claimTriggeredDeviceIds();
+
+            // Then
+            assertThat(deviceIds).containsExactlyInAnyOrder("device-1", "device-3");
+        }
+
+        @Test
+        @DisplayName("다른 인스턴스가 먼저 가져갔으면 빈 집합을 반환한다")
+        void it_returns_empty_when_already_claimed() {
+            // Given
+            when(deviceEventRepository.findByStatusOrderByIdAsc(eq(SmartThingsDeviceEventStatus.RECEIVED),
+                    any(Limit.class)))
+                    .thenReturn(List.of(event(1L, "device-1", "washerOperatingState", "machineState")));
+            when(deviceEventRepository.updateStatusByIdIn(anyList(), any(), any())).thenReturn(0);
+
+            // When & Then
+            assertThat(support.claimTriggeredDeviceIds()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("새 event가 없으면 상태를 바꾸지 않는다")
+        void it_does_nothing_without_events() {
+            // Given
+            when(deviceEventRepository.findByStatusOrderByIdAsc(eq(SmartThingsDeviceEventStatus.RECEIVED),
+                    any(Limit.class))).thenReturn(List.of());
+
+            // When & Then
+            assertThat(support.claimTriggeredDeviceIds()).isEmpty();
+            verify(deviceEventRepository, never()).updateStatusByIdIn(anyList(), any(), any());
+        }
+    }
+}
