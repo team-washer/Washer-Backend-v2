@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.Limit;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -54,7 +55,9 @@ class DeviceEventTriggerSupportTest {
             var events = List.of(event(1L, "device-1", "washerOperatingState", "machineState"),
                     event(2L, "device-2", "washerOperatingState", "completionTime"),
                     event(3L, "device-3", "switch", "switch"));
-            when(deviceEventRepository.findByStatusOrderByIdAsc(eq(SmartThingsDeviceEventStatus.RECEIVED),
+            when(deviceEventRepository.findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc(
+                    eq(SmartThingsDeviceEventStatus.RECEIVED),
+                    any(),
                     any(Limit.class))).thenReturn(events);
             when(deviceEventRepository.updateStatusByIdIn(List.of(1L, 2L, 3L),
                     SmartThingsDeviceEventStatus.RECEIVED,
@@ -71,7 +74,9 @@ class DeviceEventTriggerSupportTest {
         @DisplayName("다른 인스턴스가 먼저 가져갔으면 빈 집합을 반환한다")
         void it_returns_empty_when_already_claimed() {
             // Given
-            when(deviceEventRepository.findByStatusOrderByIdAsc(eq(SmartThingsDeviceEventStatus.RECEIVED),
+            when(deviceEventRepository.findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc(
+                    eq(SmartThingsDeviceEventStatus.RECEIVED),
+                    any(),
                     any(Limit.class)))
                     .thenReturn(List.of(event(1L, "device-1", "washerOperatingState", "machineState")));
             when(deviceEventRepository.updateStatusByIdIn(anyList(), any(), any())).thenReturn(0);
@@ -81,10 +86,36 @@ class DeviceEventTriggerSupportTest {
         }
 
         @Test
+        @DisplayName("처리 계기 범위보다 오래된 event는 가져가기 전에 PROCESSED로 바꾸고 범위 안 event만 조회한다")
+        void it_skips_stale_events_first() {
+            // Given
+            when(deviceEventRepository.findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc(
+                    eq(SmartThingsDeviceEventStatus.RECEIVED),
+                    any(),
+                    any(Limit.class))).thenReturn(List.of());
+
+            // When
+            support.claimTriggeredDeviceIds();
+
+            // Then
+            var thresholdCaptor = ArgumentCaptor.forClass(LocalDateTime.class);
+            verify(deviceEventRepository).updateStatusByEventTimeBefore(eq(SmartThingsDeviceEventStatus.RECEIVED),
+                    eq(SmartThingsDeviceEventStatus.PROCESSED),
+                    thresholdCaptor.capture());
+            verify(deviceEventRepository).findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc(
+                    eq(SmartThingsDeviceEventStatus.RECEIVED),
+                    eq(thresholdCaptor.getValue()),
+                    any(Limit.class));
+            assertThat(thresholdCaptor.getValue()).isBefore(LocalDateTime.now().minusMinutes(9));
+        }
+
+        @Test
         @DisplayName("새 event가 없으면 상태를 바꾸지 않는다")
         void it_does_nothing_without_events() {
             // Given
-            when(deviceEventRepository.findByStatusOrderByIdAsc(eq(SmartThingsDeviceEventStatus.RECEIVED),
+            when(deviceEventRepository.findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc(
+                    eq(SmartThingsDeviceEventStatus.RECEIVED),
+                    any(),
                     any(Limit.class))).thenReturn(List.of());
 
             // When & Then

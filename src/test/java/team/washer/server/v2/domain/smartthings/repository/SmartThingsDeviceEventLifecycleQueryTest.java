@@ -79,23 +79,50 @@ class SmartThingsDeviceEventLifecycleQueryTest {
 
             // Then
             assertThat(updated).isEqualTo(1);
-            assertThat(repository.findByStatusOrderByIdAsc(SmartThingsDeviceEventStatus.RECEIVED, Limit.of(10)))
-                    .extracting(SmartThingsDeviceEvent::getEventId).containsExactly("event-3");
+            assertThat(repository.findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc(
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    BASE,
+                    Limit.of(10))).extracting(SmartThingsDeviceEvent::getEventId).containsExactly("event-3");
         }
     }
 
     @Nested
-    @DisplayName("findByStatusOrderByIdAsc 메서드는")
-    class Describe_findByStatusOrderByIdAsc {
+    @DisplayName("findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc 메서드는")
+    class Describe_findByStatusSince {
 
         @Test
-        @DisplayName("저장 순서대로 limit 건수까지만 반환한다")
-        void it_returns_limited_events_in_saved_order() {
+        @DisplayName("기준 시각 이후 event를 발생 시각 순서대로 limit 건수까지만 반환한다")
+        void it_returns_limited_events_in_event_time_order() {
             // When
-            var events = repository.findByStatusOrderByIdAsc(SmartThingsDeviceEventStatus.RECEIVED, Limit.of(2));
+            var events = repository.findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc(
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    BASE.plusMinutes(1),
+                    Limit.of(2));
 
             // Then
-            assertThat(events).extracting(SmartThingsDeviceEvent::getEventId).containsExactly("event-1", "event-2");
+            assertThat(events).extracting(SmartThingsDeviceEvent::getEventId).containsExactly("event-2", "event-1");
+        }
+    }
+
+    @Nested
+    @DisplayName("updateStatusByEventTimeBefore 메서드는")
+    class Describe_updateStatusByEventTimeBefore {
+
+        @Test
+        @DisplayName("기준 시각보다 먼저 발생한 RECEIVED event만 바꾼다")
+        void it_updates_only_older_received_events() {
+            // When
+            var updated = repository.updateStatusByEventTimeBefore(SmartThingsDeviceEventStatus.RECEIVED,
+                    SmartThingsDeviceEventStatus.PROCESSED,
+                    BASE.plusMinutes(2));
+            entityManager.clear();
+
+            // Then
+            assertThat(updated).isEqualTo(1);
+            assertThat(repository.findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc(
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    BASE,
+                    Limit.of(10))).extracting(SmartThingsDeviceEvent::getEventId).containsExactly("event-1", "event-3");
         }
     }
 

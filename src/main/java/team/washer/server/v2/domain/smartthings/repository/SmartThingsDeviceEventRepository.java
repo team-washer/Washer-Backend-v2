@@ -22,9 +22,23 @@ public interface SmartThingsDeviceEventRepository extends JpaRepository<SmartThi
     int deleteCreatedBefore(@Param("threshold") LocalDateTime threshold);
 
     /**
-     * 처리 상태가 같은 event를 저장 순서대로 최대 {@code limit}건 조회한다.
+     * 처리 상태가 같고 {@code since} 이후에 발생한 event를 발생 시각 순서대로 최대 {@code limit}건 조회한다.
+     * {@code (status, event_time)} 인덱스로 조건과 정렬을 함께 처리한다.
      */
-    List<SmartThingsDeviceEvent> findByStatusOrderByIdAsc(SmartThingsDeviceEventStatus status, Limit limit);
+    List<SmartThingsDeviceEvent> findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc(
+            SmartThingsDeviceEventStatus status,
+            LocalDateTime since,
+            Limit limit);
+
+    /**
+     * {@code threshold}보다 먼저 발생한 {@code from} 상태 event를 {@code to} 상태로 바꾸고 바뀐 건수를
+     * 반환한다.
+     */
+    @Modifying
+    @Query("update SmartThingsDeviceEvent e set e.status = :to where e.status = :from and e.eventTime < :threshold")
+    int updateStatusByEventTimeBefore(@Param("from") SmartThingsDeviceEventStatus from,
+            @Param("to") SmartThingsDeviceEventStatus to,
+            @Param("threshold") LocalDateTime threshold);
 
     /**
      * 지정한 event 중 아직 {@code from} 상태인 것만 {@code to} 상태로 바꾸고 바뀐 건수를 반환한다. 다른 인스턴스가
