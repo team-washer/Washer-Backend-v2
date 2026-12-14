@@ -16,6 +16,7 @@ import team.washer.server.v2.domain.reservation.repository.ReservationRepository
 import team.washer.server.v2.domain.smartthings.service.ShutdownIdleMachinesService;
 import team.washer.server.v2.domain.smartthings.support.DeviceShutdownSupport;
 import team.washer.server.v2.domain.smartthings.support.DeviceStatusQuerySupport;
+import team.washer.server.v2.domain.smartthings.support.IdleShutdownTargetSelector;
 import team.washer.server.v2.domain.smartthings.support.MachineShutdownClaimSupport;
 import team.washer.server.v2.global.common.constants.ReservationConstants;
 import team.washer.server.v2.global.common.error.code.ErrorCode;
@@ -29,6 +30,10 @@ import team.washer.server.v2.global.util.DateTimeUtil;
  *
  * <p>
  * 작동 중인 기기도 차단 대상이다. 예외는 통세척 중인 기기와, 예약 완료 후 배수 유예 시간이 지나지 않은 작동 중 세탁기다.
+ *
+ * <p>
+ * SmartThings 호출을 줄이기 위해 상태를 조회할 기기는 {@link IdleShutdownTargetSelector}가 고른다.
+ * 마지막 {@code switch} 값이 {@code off}인 기기는 주기 보정 조회 때까지 조회하지 않는다.
  */
 @Service
 @RequiredArgsConstructor
@@ -40,6 +45,7 @@ public class ShutdownIdleMachinesServiceImpl implements ShutdownIdleMachinesServ
     private final DeviceStatusQuerySupport deviceStatusQuerySupport;
     private final DeviceShutdownSupport deviceShutdownSupport;
     private final MachineShutdownClaimSupport machineShutdownClaimSupport;
+    private final IdleShutdownTargetSelector idleShutdownTargetSelector;
 
     @Autowired(required = false)
     private DiscordErrorNotificationService discordErrorNotificationService;
@@ -62,15 +68,23 @@ public class ShutdownIdleMachinesServiceImpl implements ShutdownIdleMachinesServ
             return;
         }
 
+        var queryTargets = idleShutdownTargetSelector.selectQueryTargets(idleCandidates);
+        var assumedOffCount = idleCandidates.size() - queryTargets.size();
+        if (queryTargets.isEmpty()) {
+            return;
+        }
+
         var statusMap = deviceStatusQuerySupport
-                .queryAllDevicesStatus(idleCandidates.stream().map(Machine::getDeviceId).toList());
+                .queryAllDevicesStatus(queryTargets.stream().map(Machine::getDeviceId).toList());
+        statusMap.forEach((deviceId, status) -> idleShutdownTargetSelector.recordObservedSwitch(deviceId,
+                status.getSwitchStatus()));
 
         var poweredOff = new ArrayList<String>();
         var operatingPoweredOff = new ArrayList<String>();
         var skippedDrainGrace = new ArrayList<String>();
         var failed = new ArrayList<String>();
 
-        for (var machine : idleCandidates) {
+        for (var machine : queryTargets) {
             MachineShutdownClaimSupport.ShutdownClaim claimForRelease = null;
             try {
                 var status = statusMap.get(machine.getDeviceId());
@@ -96,6 +110,9 @@ public class ShutdownIdleMachinesServiceImpl implements ShutdownIdleMachinesServ
                     }
                     releaseClaim = result != DeviceShutdownSupport.ShutdownResult.SKIPPED_UNKNOWN
                             || !claim.get().hasUnresolvedCommand();
+                    if (result == DeviceShutdownSupport.ShutdownResult.POWERED_OFF) {
+                        idleShutdownTargetSelector.recordObservedSwitch(machine.getDeviceId(), "off");
+                    }
                     if (result == DeviceShutdownSupport.ShutdownResult.POWERED_OFF && isOperating) {
                         operatingPoweredOff.add(machine.getName());
                         log.warn("operating device without active reservation powered off machine={} deviceId={}",
@@ -154,7 +171,7 @@ public class ShutdownIdleMachinesServiceImpl implements ShutdownIdleMachinesServ
         if (!poweredOff.isEmpty() || !operatingPoweredOff.isEmpty() || !skippedDrainGrace.isEmpty()
                 || !failed.isEmpty()) {
             log.info(
-                    "idle shutdown batch done. powered_off={} {} operating_powered_off={} {} skipped_drain_grace={} {} skipped_active_or_cleaning={} failed={}{}",
+                    "idle shutdown batch done. powered_off={} {} operating_powered_off={} {} skipped_drain_grace={} {} skipped_active_or_cleaning={} assumed_off={} failed={}{}",
                     poweredOff.size(),
                     poweredOff,
                     operatingPoweredOff.size(),
@@ -162,6 +179,7 @@ public class ShutdownIdleMachinesServiceImpl implements ShutdownIdleMachinesServ
                     skippedDrainGrace.size(),
                     skippedDrainGrace,
                     skippedCount,
+                    assumedOffCount,
                     failed.size(),
                     failed.isEmpty() ? "" : " " + failed);
         }
