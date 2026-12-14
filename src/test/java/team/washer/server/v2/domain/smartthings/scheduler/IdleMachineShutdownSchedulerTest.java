@@ -45,8 +45,8 @@ class IdleMachineShutdownSchedulerTest {
     class QuotaPauseTest {
 
         @Test
-        @DisplayName("호출 한도 초과로 중단된 동안에는 타임아웃 정리와 전원 차단을 모두 건너뛴다")
-        void shouldSkipWhilePaused() {
+        @DisplayName("호출 한도 초과로 중단된 동안에도 타임아웃 정리는 수행하고 전원 차단만 건너뛴다")
+        void shouldCancelOverdueButSkipShutdownWhilePaused() {
             // Given
             when(operationTimePolicy.isOperationAllowed()).thenReturn(true);
             when(quotaGuard.isPaused()).thenReturn(true);
@@ -55,7 +55,7 @@ class IdleMachineShutdownSchedulerTest {
             idleMachineShutdownScheduler.shutdownIdleMachines();
 
             // Then
-            verify(cancelOverdueReservationService, never()).execute();
+            verify(cancelOverdueReservationService, times(1)).execute();
             verify(shutdownIdleMachinesService, never()).execute();
         }
     }

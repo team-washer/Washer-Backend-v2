@@ -36,8 +36,9 @@ public class IdleMachineShutdownScheduler {
      * 돌면 예약이 자동 시작 기회 없이 취소되고 패널티까지 부과되므로, 운영 시간을 먼저 확인한다.
      *
      * <p>
-     * SmartThings 호출 한도 초과로 호출이 중단된 동안에는 기기 상태를 알 수 없어 두 작업 모두 판정을 보류하게 되므로, 실패 로그만
-     * 쌓이지 않도록 이번 주기를 건너뛴다.
+     * SmartThings 호출 한도 초과로 호출이 중단된 동안에도 타임아웃 정리는 계속한다. 상태 조회가 즉시 실패해 상태를 모르는 채로
+     * 넘어가더라도, 더 새로운 예약과의 충돌 취소나 상태 미확인 유예 이후 취소처럼 DB만으로 확정되는 정리가 있기 때문이다. 전원 차단은 상태
+     * 없이는 할 수 없으므로 중단 동안 건너뛴다.
      */
     @Scheduled(fixedDelay = SHUTDOWN_CHECK_INTERVAL)
     public void shutdownIdleMachines() {
@@ -45,15 +46,16 @@ public class IdleMachineShutdownScheduler {
             log.debug("reservation timeout and idle shutdown skipped outside operation hours");
             return;
         }
-        if (quotaGuard.isPaused()) {
-            log.debug("reservation timeout and idle shutdown skipped while smartthings calls are paused");
-            return;
-        }
 
         try {
             cancelOverdueReservationService.execute();
         } catch (Exception e) {
             log.error("reservation timeout check failed for RESERVED, skipping idle shutdown", e);
+            return;
+        }
+
+        if (quotaGuard.isPaused()) {
+            log.debug("idle shutdown skipped while smartthings calls are paused");
             return;
         }
 
