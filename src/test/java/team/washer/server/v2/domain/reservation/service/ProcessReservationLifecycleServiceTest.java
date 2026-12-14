@@ -3,6 +3,7 @@ package team.washer.server.v2.domain.reservation.service;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -14,9 +15,11 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -29,14 +32,17 @@ import team.washer.server.v2.domain.reservation.service.impl.ReservationLifecycl
 import team.washer.server.v2.domain.reservation.service.impl.ReservationLifecycleProcessor.CompletedMachine;
 import team.washer.server.v2.domain.reservation.service.impl.ReservationLifecycleProcessor.LifecycleTarget;
 import team.washer.server.v2.domain.reservation.service.impl.ReservationLifecycleProcessor.RunningTarget;
+import team.washer.server.v2.domain.reservation.support.LifecycleReconciliationTracker;
 import team.washer.server.v2.domain.reservation.support.LongRunningReservationMonitor;
 import team.washer.server.v2.domain.smartthings.dto.response.SmartThingsDeviceStatusResDto;
+import team.washer.server.v2.domain.smartthings.support.DeviceEventTriggerSupport;
+import team.washer.server.v2.domain.smartthings.support.DeviceObservationSupport;
 import team.washer.server.v2.domain.smartthings.support.DeviceShutdownSupport;
-import team.washer.server.v2.domain.smartthings.support.DeviceStatusQuerySupport;
 import team.washer.server.v2.domain.smartthings.support.MachineShutdownClaimSupport;
 import team.washer.server.v2.global.common.error.code.ErrorCode;
 import team.washer.server.v2.global.common.error.exception.ErrorCodeException;
 import team.washer.server.v2.global.thirdparty.discord.service.DiscordErrorNotificationService;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsEventDrivenPolicy;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("ProcessReservationLifecycleService 조율")
@@ -49,7 +55,16 @@ class ProcessReservationLifecycleServiceTest {
     private ReservationLifecycleProcessor reservationLifecycleProcessor;
 
     @Mock
-    private DeviceStatusQuerySupport deviceStatusQuerySupport;
+    private DeviceObservationSupport deviceObservationSupport;
+
+    @Mock
+    private DeviceEventTriggerSupport deviceEventTriggerSupport;
+
+    @Mock
+    private LifecycleReconciliationTracker reconciliationTracker;
+
+    @Mock
+    private SmartThingsEventDrivenPolicy eventDrivenPolicy;
 
     @Mock
     private DeviceShutdownSupport deviceShutdownSupport;
@@ -67,6 +82,7 @@ class ProcessReservationLifecycleServiceTest {
     void setUp() {
         lenient().when(machineShutdownClaimSupport.isActive(any())).thenReturn(true);
         lenient().when(machineShutdownClaimSupport.beginCommand(any())).thenReturn(true);
+        lenient().when(reconciliationTracker.isDue(anyLong(), anyBoolean(), any())).thenReturn(true);
     }
 
     private RunningTarget buildRunningTarget(Long reservationId, String deviceId, boolean longRunning) {
@@ -75,7 +91,8 @@ class ProcessReservationLifecycleServiceTest {
                 "W-2F-L1",
                 LocalDateTime.of(2026, 9, 22, 9, 0),
                 LocalDateTime.of(2026, 9, 22, 10, 0),
-                longRunning);
+                longRunning,
+                false);
     }
 
     private SmartThingsDeviceStatusResDto buildDeviceStatus(String completionTime) {
@@ -95,8 +112,8 @@ class ProcessReservationLifecycleServiceTest {
                 .thenReturn(List.of(new LifecycleTarget(1L, "device-1")));
         when(reservationLifecycleProcessor.findRunningTargets())
                 .thenReturn(List.of(buildRunningTarget(2L, "device-2", false)));
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-1")).thenReturn(reservedStatus);
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-2")).thenReturn(runningStatus);
+        when(deviceObservationSupport.observe(eq("device-1"), any(), anyString())).thenReturn(reservedStatus);
+        when(deviceObservationSupport.observe(eq("device-2"), any(), anyString())).thenReturn(runningStatus);
 
         // When
         processReservationLifecycleService.execute();
@@ -115,7 +132,7 @@ class ProcessReservationLifecycleServiceTest {
         when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
         when(reservationLifecycleProcessor.findRunningTargets())
                 .thenReturn(List.of(buildRunningTarget(2L, "device-2", false)));
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-2")).thenReturn(runningStatus);
+        when(deviceObservationSupport.observe(eq("device-2"), any(), anyString())).thenReturn(runningStatus);
         when(reservationLifecycleProcessor.processRunningToCompleted(2L, runningStatus))
                 .thenReturn(Optional.of(new CompletedMachine(2L, "D-2F-L1", "device-2", false, "claim-token")));
 
@@ -135,7 +152,7 @@ class ProcessReservationLifecycleServiceTest {
         when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
         when(reservationLifecycleProcessor.findRunningTargets())
                 .thenReturn(List.of(buildRunningTarget(2L, "device-2", false)));
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-2")).thenReturn(runningStatus);
+        when(deviceObservationSupport.observe(eq("device-2"), any(), anyString())).thenReturn(runningStatus);
         when(reservationLifecycleProcessor.processRunningToCompleted(2L, runningStatus))
                 .thenReturn(Optional.of(new CompletedMachine(2L, "D-2F-L1", "device-2", false, "claim-token")));
         when(deviceShutdownSupport
@@ -157,7 +174,7 @@ class ProcessReservationLifecycleServiceTest {
         when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
         when(reservationLifecycleProcessor.findRunningTargets()).thenReturn(
                 List.of(buildRunningTarget(2L, "device-2", false), buildRunningTarget(3L, "device-3", false)));
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-2")).thenReturn(firstStatus);
+        when(deviceObservationSupport.observe(eq("device-2"), any(), anyString())).thenReturn(firstStatus);
         when(reservationLifecycleProcessor.processRunningToCompleted(2L, firstStatus))
                 .thenReturn(Optional.of(new CompletedMachine(2L, "D-2F-L1", "device-2", false, "claim-token")));
         when(deviceShutdownSupport
@@ -173,7 +190,7 @@ class ProcessReservationLifecycleServiceTest {
         // Then
         verify(discordErrorNotificationService, times(1)).notifyError(any(ErrorCodeException.class), any());
         verify(machineShutdownClaimSupport, times(1)).release(any());
-        verify(deviceStatusQuerySupport, never()).queryDeviceStatus("device-3");
+        verify(deviceObservationSupport, never()).observe(eq("device-3"), any(), any());
         verify(reservationLifecycleProcessor, never()).processRunningToCompleted(eq(3L), any());
     }
 
@@ -186,8 +203,8 @@ class ProcessReservationLifecycleServiceTest {
         when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
         when(reservationLifecycleProcessor.findRunningTargets()).thenReturn(
                 List.of(buildRunningTarget(2L, "device-2", false), buildRunningTarget(3L, "device-3", false)));
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-2")).thenReturn(firstStatus);
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-3")).thenReturn(secondStatus);
+        when(deviceObservationSupport.observe(eq("device-2"), any(), anyString())).thenReturn(firstStatus);
+        when(deviceObservationSupport.observe(eq("device-3"), any(), anyString())).thenReturn(secondStatus);
         when(reservationLifecycleProcessor.processRunningToCompleted(2L, firstStatus))
                 .thenReturn(Optional.of(new CompletedMachine(2L, "D-2F-L1", "device-2", false, "claim-token")));
         when(deviceShutdownSupport
@@ -209,7 +226,8 @@ class ProcessReservationLifecycleServiceTest {
         when(reservationLifecycleProcessor.findReservedTargets())
                 .thenReturn(List.of(new LifecycleTarget(1L, "device-1")));
         when(reservationLifecycleProcessor.findRunningTargets()).thenReturn(List.of());
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-1")).thenThrow(new RuntimeException("api error"));
+        when(deviceObservationSupport.observe(eq("device-1"), any(), anyString()))
+                .thenThrow(new RuntimeException("api error"));
 
         // When
         processReservationLifecycleService.execute();
@@ -230,7 +248,7 @@ class ProcessReservationLifecycleServiceTest {
         processReservationLifecycleService.execute();
 
         // Then
-        verify(deviceStatusQuerySupport, never()).queryDeviceStatus(eq("device-1"));
+        verify(deviceObservationSupport, never()).observe(eq("device-1"), any(), any());
         verify(reservationLifecycleProcessor, never()).processReservedToRunning(anyLong(),
                 any(SmartThingsDeviceStatusResDto.class));
         verify(reservationLifecycleProcessor, never()).processRunningToCompleted(anyLong(),
@@ -245,8 +263,9 @@ class ProcessReservationLifecycleServiceTest {
         when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
         when(reservationLifecycleProcessor.findRunningTargets()).thenReturn(
                 List.of(buildRunningTarget(2L, "device-2", false), buildRunningTarget(3L, "device-3", false)));
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-2")).thenThrow(new RuntimeException("timeout"));
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-3")).thenReturn(secondStatus);
+        when(deviceObservationSupport.observe(eq("device-2"), any(), anyString()))
+                .thenThrow(new RuntimeException("timeout"));
+        when(deviceObservationSupport.observe(eq("device-3"), any(), anyString())).thenReturn(secondStatus);
 
         // When
         processReservationLifecycleService.execute();
@@ -268,7 +287,7 @@ class ProcessReservationLifecycleServiceTest {
         var status = buildDeviceStatus("2026-01-26T16:00:00Z");
         when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
         when(reservationLifecycleProcessor.findRunningTargets()).thenReturn(List.of(longRunning, normal));
-        when(deviceStatusQuerySupport.queryDeviceStatus(any())).thenReturn(status);
+        when(deviceObservationSupport.observe(any(), any(), anyString())).thenReturn(status);
 
         // When
         processReservationLifecycleService.execute();
@@ -286,7 +305,7 @@ class ProcessReservationLifecycleServiceTest {
         when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
         when(reservationLifecycleProcessor.findRunningTargets())
                 .thenReturn(List.of(buildRunningTarget(2L, "device-2", false)));
-        when(deviceStatusQuerySupport.queryDeviceStatus("device-2")).thenReturn(status);
+        when(deviceObservationSupport.observe(eq("device-2"), any(), anyString())).thenReturn(status);
         when(reservationLifecycleProcessor.processRunningToCompleted(2L, status))
                 .thenReturn(Optional.of(new CompletedMachine(2L, "D-2F-L1", "device-2", false, "claim-token")));
         when(deviceShutdownSupport.shutdownAfterCompletion(eq("D-2F-L1"), eq("device-2"), eq(false), eq(status), any()))
@@ -297,5 +316,153 @@ class ProcessReservationLifecycleServiceTest {
 
         // Then
         verify(machineShutdownClaimSupport, times(1)).release(any());
+    }
+
+    @Nested
+    @DisplayName("webhook event 기반 처리가 켜져 있으면")
+    class Context_eventDriven {
+
+        @BeforeEach
+        void setUp() {
+            when(eventDrivenPolicy.isEnabled()).thenReturn(true);
+        }
+
+        @Test
+        @DisplayName("새 event가 온 기기의 예약은 보정 주기가 아니어도 바로 처리한다")
+        void it_processes_triggered_device_immediately() {
+            // Given
+            var status = buildDeviceStatus("2026-01-26T16:00:00Z");
+            when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenReturn(Set.of("device-1", "device-2"));
+            when(reservationLifecycleProcessor.findReservedTargets())
+                    .thenReturn(List.of(new LifecycleTarget(1L, "device-1")));
+            when(reservationLifecycleProcessor.findRunningTargets())
+                    .thenReturn(List.of(buildRunningTarget(2L, "device-2", false)));
+            when(deviceObservationSupport.observe(any(), any(), anyString())).thenReturn(status);
+
+            // When
+            processReservationLifecycleService.execute();
+
+            // Then
+            verify(reconciliationTracker, never()).isDue(anyLong(), anyBoolean(), any());
+            verify(deviceObservationSupport).observe("device-1", null, "event");
+            verify(deviceObservationSupport).observe("device-2", LocalDateTime.of(2026, 9, 22, 9, 0), "event");
+            verify(reconciliationTracker).recordQueried(eq(1L), any());
+            verify(reconciliationTracker).recordQueried(eq(2L), any());
+            verify(reservationLifecycleProcessor).processReservedToRunning(1L, status);
+            verify(reservationLifecycleProcessor).processRunningToCompleted(2L, status);
+        }
+
+        @Test
+        @DisplayName("같은 주기에 RESERVED에서 RUNNING으로 바뀐 예약은 다시 조회하지 않는다")
+        void it_does_not_query_started_reservation_twice() {
+            // Given
+            var status = buildDeviceStatus("2026-01-26T16:00:00Z");
+            when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenReturn(Set.of("device-1"));
+            when(reservationLifecycleProcessor.findReservedTargets())
+                    .thenReturn(List.of(new LifecycleTarget(1L, "device-1")));
+            when(reservationLifecycleProcessor.findRunningTargets())
+                    .thenReturn(List.of(buildRunningTarget(1L, "device-1", false)));
+            when(deviceObservationSupport.observe(any(), any(), anyString())).thenReturn(status);
+
+            // When
+            processReservationLifecycleService.execute();
+
+            // Then
+            verify(deviceObservationSupport, times(1)).observe(any(), any(), any());
+            verify(reservationLifecycleProcessor, never()).processRunningToCompleted(anyLong(), any());
+        }
+
+        @Test
+        @DisplayName("event가 없고 보정 주기가 아닌 예약은 SmartThings를 조회하지 않는다")
+        void it_skips_not_due_reservation() {
+            // Given
+            when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenReturn(Set.of());
+            when(reconciliationTracker.isDue(anyLong(), anyBoolean(), any())).thenReturn(false);
+            when(reservationLifecycleProcessor.findReservedTargets())
+                    .thenReturn(List.of(new LifecycleTarget(1L, "device-1")));
+            when(reservationLifecycleProcessor.findRunningTargets())
+                    .thenReturn(List.of(buildRunningTarget(2L, "device-2", false)));
+
+            // When
+            processReservationLifecycleService.execute();
+
+            // Then
+            verify(deviceObservationSupport, never()).observe(any(), any(), any());
+            verify(reconciliationTracker, never()).recordQueried(anyLong(), any());
+            verify(reconciliationTracker).retainOnly(List.of(1L, 2L));
+        }
+
+        @Test
+        @DisplayName("보정 주기가 된 예약은 reconciliation 계기로 조회한다")
+        void it_reconciles_due_reservation() {
+            // Given
+            var status = buildDeviceStatus("2026-01-26T16:00:00Z");
+            when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenReturn(Set.of());
+            when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
+            when(reservationLifecycleProcessor.findRunningTargets())
+                    .thenReturn(List.of(buildRunningTarget(2L, "device-2", false)));
+            when(deviceObservationSupport.observe(any(), any(), anyString())).thenReturn(status);
+
+            // When
+            processReservationLifecycleService.execute();
+
+            // Then
+            verify(deviceObservationSupport).observe("device-2", LocalDateTime.of(2026, 9, 22, 9, 0), "reconciliation");
+        }
+
+        @Test
+        @DisplayName("중단 의심 횟수가 쌓인 예약은 그 여부를 보정 주기 판단에 넘긴다")
+        void it_passes_interruption_pending() {
+            // Given
+            when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenReturn(Set.of());
+            when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
+            when(reservationLifecycleProcessor.findRunningTargets()).thenReturn(List.of(new RunningTarget(2L,
+                    "device-2",
+                    "W-2F-L1",
+                    LocalDateTime.of(2026, 9, 22, 9, 0),
+                    LocalDateTime.of(2026, 9, 22, 10, 0),
+                    false,
+                    true)));
+            when(reconciliationTracker.isDue(eq(2L), eq(true), any())).thenReturn(false);
+
+            // When
+            processReservationLifecycleService.execute();
+
+            // Then
+            verify(reconciliationTracker).isDue(eq(2L), eq(true), any());
+        }
+
+        @Test
+        @DisplayName("event를 가져오지 못해도 보정 조회는 이어간다")
+        void it_continues_when_claim_fails() {
+            // Given
+            var status = buildDeviceStatus("2026-01-26T16:00:00Z");
+            when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenThrow(new RuntimeException("db error"));
+            when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
+            when(reservationLifecycleProcessor.findRunningTargets())
+                    .thenReturn(List.of(buildRunningTarget(2L, "device-2", false)));
+            when(deviceObservationSupport.observe(any(), any(), anyString())).thenReturn(status);
+
+            // When
+            processReservationLifecycleService.execute();
+
+            // Then
+            verify(reservationLifecycleProcessor).processRunningToCompleted(2L, status);
+        }
+    }
+
+    @Test
+    @DisplayName("webhook event 기반 처리가 꺼져 있으면 inbox event를 가져가지 않는다")
+    void execute_ShouldNotClaimEvents_WhenEventDrivenDisabled() {
+        // Given
+        when(eventDrivenPolicy.isEnabled()).thenReturn(false);
+        when(reservationLifecycleProcessor.findReservedTargets()).thenReturn(List.of());
+        when(reservationLifecycleProcessor.findRunningTargets()).thenReturn(List.of());
+
+        // When
+        processReservationLifecycleService.execute();
+
+        // Then
+        verify(deviceEventTriggerSupport, never()).claimTriggeredDeviceIds();
     }
 }

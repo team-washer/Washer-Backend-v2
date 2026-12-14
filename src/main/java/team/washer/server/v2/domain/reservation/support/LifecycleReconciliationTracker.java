@@ -1,0 +1,74 @@
+package team.washer.server.v2.domain.reservation.support;
+
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.springframework.stereotype.Component;
+
+import lombok.RequiredArgsConstructor;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsEventDrivenPolicy;
+
+/**
+ * 활성 예약별 마지막 SmartThings 상태 조회 시각을 기록하고, 이번 주기에 다시 조회할 차례인지 판단한다.
+ *
+ * <p>
+ * webhook event 기반 처리가 꺼져 있으면 기존과 같이 예약마다 30초 간격으로 조회한다. 켜져 있으면 event가 상태 변화를
+ * 알려 주므로 보정
+ * 주기({@link SmartThingsEventDrivenPolicy#reconciliationInterval()})마다만 조회한다. 다만
+ * 중단 의심 횟수가 쌓인 예약은 기존 연속 감지 정책과 같은 간격으로 확인하도록 30초 간격을 유지한다.
+ * </p>
+ * <p>
+ * 조회 시각은 조회 성공 여부와 관계없이 기록해 실패한 예약을 매 주기 다시 호출하지 않는다. 인스턴스 메모리에만 두므로 재기동 직후에는
+ * 모든 활성 예약을 한 번씩 조회한다.
+ * </p>
+ */
+@Component
+@RequiredArgsConstructor
+public class LifecycleReconciliationTracker {
+
+    /** event 기반 처리가 꺼졌거나 중단 확인 중일 때의 조회 간격 */
+    public static final Duration POLLING_INTERVAL = Duration.ofSeconds(30);
+
+    private final SmartThingsEventDrivenPolicy eventDrivenPolicy;
+    private final Map<Long, LocalDateTime> lastQueriedAt = new ConcurrentHashMap<>();
+
+    /**
+     * 예약의 기기 상태를 이번 주기에 조회할 차례인지 반환한다.
+     *
+     * @param reservationId
+     *            예약 ID
+     * @param interruptionPending
+     *            중단 의심 횟수가 쌓여 연속 감지를 이어가야 하는지 여부
+     * @param now
+     *            현재 시각
+     */
+    public boolean isDue(Long reservationId, boolean interruptionPending, LocalDateTime now) {
+        final var last = lastQueriedAt.get(reservationId);
+        if (last == null) {
+            return true;
+        }
+        final var interval = eventDrivenPolicy.isEnabled() && !interruptionPending
+                ? eventDrivenPolicy.reconciliationInterval()
+                : POLLING_INTERVAL;
+        return !now.isBefore(last.plus(interval));
+    }
+
+    /**
+     * 예약의 기기 상태를 조회한 시각을 기록한다.
+     */
+    public void recordQueried(Long reservationId, LocalDateTime now) {
+        lastQueriedAt.put(reservationId, now);
+    }
+
+    /**
+     * 활성 예약이 아닌 기록을 지운다.
+     */
+    public void retainOnly(Collection<Long> activeReservationIds) {
+        final var active = Set.copyOf(activeReservationIds);
+        lastQueriedAt.keySet().removeIf(reservationId -> !active.contains(reservationId));
+    }
+}

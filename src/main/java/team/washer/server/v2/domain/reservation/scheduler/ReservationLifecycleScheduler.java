@@ -8,12 +8,20 @@ import lombok.extern.slf4j.Slf4j;
 import team.washer.server.v2.domain.reservation.service.ProcessReservationLifecycleService;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsOperationTimePolicy;
 
+/**
+ * 예약 라이프사이클 처리 스케줄러.
+ *
+ * <p>
+ * webhook event를 빠르게 반영하도록 5초마다 실행한다. 실행마다 SmartThings를 호출하지는 않으며, 예약별 조회 간격은
+ * {@link team.washer.server.v2.domain.reservation.support.LifecycleReconciliationTracker}가
+ * 정한다. event 기반 처리가 꺼져 있으면 예약마다 30초 간격으로 조회한다.
+ */
 @Component
 @RequiredArgsConstructor
 @Slf4j
 public class ReservationLifecycleScheduler {
 
-    private static final long LIFECYCLE_CHECK_INTERVAL = 30000;
+    private static final long LIFECYCLE_CHECK_INTERVAL = 5000;
 
     private final ProcessReservationLifecycleService processReservationLifecycleService;
     private final SmartThingsOperationTimePolicy operationTimePolicy;

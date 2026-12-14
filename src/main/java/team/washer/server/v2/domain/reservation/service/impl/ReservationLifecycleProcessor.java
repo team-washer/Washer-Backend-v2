@@ -70,9 +70,10 @@ public class ReservationLifecycleProcessor {
     /**
      * 외부 API 호출 대상이 되는 RUNNING 예약의 스냅샷. 장기 실행 판정({@link Reservation#isLongRunning})
      * 결과와 운영 로그에 필요한 값을 함께 담아, 같은 주기에 RUNNING 예약을 다시 조회하지 않도록 한다.
+     * {@code interruptionPending}은 중단 의심 횟수가 쌓여 연속 감지를 이어가야 하는지 여부다.
      */
     public record RunningTarget(Long reservationId, String deviceId, String machineName, LocalDateTime startTime,
-            LocalDateTime expectedCompletionTime, boolean longRunning) {
+            LocalDateTime expectedCompletionTime, boolean longRunning, boolean interruptionPending) {
     }
 
     /**
@@ -99,7 +100,8 @@ public class ReservationLifecycleProcessor {
                         reservation.getMachine().getName(),
                         reservation.getStartTime(),
                         reservation.getExpectedCompletionTime(),
-                        reservation.isLongRunning(now)))
+                        reservation.isLongRunning(now),
+                        reservation.getInterruptionCount() > 0))
                 .toList();
     }
 

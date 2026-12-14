@@ -1,8 +1,12 @@
 package team.washer.server.v2.domain.reservation.service.impl;
 
+import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,15 +16,19 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import team.washer.server.v2.domain.reservation.service.ProcessReservationLifecycleService;
 import team.washer.server.v2.domain.reservation.service.impl.ReservationLifecycleProcessor.CompletedMachine;
+import team.washer.server.v2.domain.reservation.service.impl.ReservationLifecycleProcessor.LifecycleTarget;
 import team.washer.server.v2.domain.reservation.service.impl.ReservationLifecycleProcessor.RunningTarget;
+import team.washer.server.v2.domain.reservation.support.LifecycleReconciliationTracker;
 import team.washer.server.v2.domain.reservation.support.LongRunningReservationMonitor;
 import team.washer.server.v2.domain.smartthings.dto.response.SmartThingsDeviceStatusResDto;
+import team.washer.server.v2.domain.smartthings.support.DeviceEventTriggerSupport;
+import team.washer.server.v2.domain.smartthings.support.DeviceObservationSupport;
 import team.washer.server.v2.domain.smartthings.support.DeviceShutdownSupport;
-import team.washer.server.v2.domain.smartthings.support.DeviceStatusQuerySupport;
 import team.washer.server.v2.domain.smartthings.support.MachineShutdownClaimSupport;
 import team.washer.server.v2.global.common.error.code.ErrorCode;
 import team.washer.server.v2.global.common.error.exception.ErrorCodeException;
 import team.washer.server.v2.global.thirdparty.discord.service.DiscordErrorNotificationService;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsEventDrivenPolicy;
 import team.washer.server.v2.global.thirdparty.smartthings.feign.SmartThingsErrorMapper;
 import team.washer.server.v2.global.util.DateTimeUtil;
 
@@ -41,6 +49,14 @@ import team.washer.server.v2.global.util.DateTimeUtil;
  * RUNNING 예약의 기기 상태 조회 실패는 연속 실패 횟수와 함께 기록하고, 매 주기 끝에 장기 실행 예약을
  * {@link LongRunningReservationMonitor}로 보고한다. 장기 실행 예약도 자동으로 완료하지 않고 완료 신호를 받을
  * 때까지 기존 판정을 따른다.
+ *
+ * <p>
+ * webhook event 기반 처리가 켜져 있으면 새 event가 온 기기의 활성 예약만 바로 처리하고, 나머지 활성 예약은
+ * {@link LifecycleReconciliationTracker}가 정한 보정 주기마다 조회한다. event를 놓쳐도 보정 조회가
+ * 상태를 맞추며, 판정에 쓰는 상태는 {@link DeviceObservationSupport}가 조회한 snapshot에 event를
+ * 병합해 만든다. 꺼져 있으면 예약마다 30초 간격으로 조회하는 기존 동작과 같다. 상태 전이는 어느 경로든 같은
+ * {@link ReservationLifecycleProcessor}가 예약 행 잠금과 상태 재검증 아래 처리하므로 event와 보정 조회가
+ * 겹쳐도 전이와 알림이 중복되지 않는다.
  */
 @Service
 @RequiredArgsConstructor
@@ -48,9 +64,14 @@ import team.washer.server.v2.global.util.DateTimeUtil;
 public class ProcessReservationLifecycleServiceImpl implements ProcessReservationLifecycleService {
 
     public static final String LIFECYCLE_RUN_ID_MDC_KEY = "lifecycleRunId";
+    private static final String TRIGGER_EVENT = "event";
+    private static final String TRIGGER_RECONCILIATION = "reconciliation";
 
     private final ReservationLifecycleProcessor reservationLifecycleProcessor;
-    private final DeviceStatusQuerySupport deviceStatusQuerySupport;
+    private final DeviceObservationSupport deviceObservationSupport;
+    private final DeviceEventTriggerSupport deviceEventTriggerSupport;
+    private final LifecycleReconciliationTracker reconciliationTracker;
+    private final SmartThingsEventDrivenPolicy eventDrivenPolicy;
     private final DeviceShutdownSupport deviceShutdownSupport;
     private final MachineShutdownClaimSupport machineShutdownClaimSupport;
     private final LongRunningReservationMonitor longRunningReservationMonitor;
@@ -62,22 +83,57 @@ public class ProcessReservationLifecycleServiceImpl implements ProcessReservatio
     public void execute() {
         MDC.put(LIFECYCLE_RUN_ID_MDC_KEY, UUID.randomUUID().toString());
         try {
-            processReservedToRunning();
+            final var now = DateTimeUtil.nowInKorea();
+            final var triggeredDeviceIds = claimTriggeredDeviceIds();
+
+            final var reservedTargets = reservationLifecycleProcessor.findReservedTargets();
+            final var queriedReservationIds = processReservedToRunning(reservedTargets, triggeredDeviceIds, now);
 
             var runningTargets = reservationLifecycleProcessor.findRunningTargets();
+            reconciliationTracker.retainOnly(Stream.concat(reservedTargets.stream().map(LifecycleTarget::reservationId),
+                    runningTargets.stream().map(RunningTarget::reservationId)).toList());
             longRunningReservationMonitor
                     .retainOnly(runningTargets.stream().map(RunningTarget::reservationId).toList());
-            processRunningToCompleted(runningTargets);
+            processRunningToCompleted(runningTargets, triggeredDeviceIds, queriedReservationIds, now);
             reportLongRunningReservations(runningTargets);
         } finally {
             MDC.remove(LIFECYCLE_RUN_ID_MDC_KEY);
         }
     }
 
-    private void processReservedToRunning() {
-        for (var target : reservationLifecycleProcessor.findReservedTargets()) {
+    /**
+     * webhook event 기반 처리가 켜져 있으면 inbox에서 새 event를 가져가고, lifecycle을 바로 처리할 기기 ID를
+     * 반환한다. event를 가져오지 못해도 보정 조회는 이어간다.
+     */
+    private Set<String> claimTriggeredDeviceIds() {
+        if (!eventDrivenPolicy.isEnabled()) {
+            return Set.of();
+        }
+        try {
+            return deviceEventTriggerSupport.claimTriggeredDeviceIds();
+        } catch (Exception e) {
+            log.error("lifecycle event=device_event_claim_failed errorType={}", e.getClass().getSimpleName());
+            return Set.of();
+        }
+    }
+
+    /**
+     * RESERVED 예약 중 조회 차례인 예약을 처리하고, 이번 주기에 조회한 예약 ID를 반환한다.
+     */
+    private Set<Long> processReservedToRunning(List<LifecycleTarget> targets,
+            Set<String> triggeredDeviceIds,
+            LocalDateTime now) {
+        final var queriedReservationIds = new HashSet<Long>();
+        for (var target : targets) {
+            final var trigger = resolveTrigger(target
+                    .reservationId(), target.deviceId(), false, triggeredDeviceIds, now);
+            if (trigger == null) {
+                continue;
+            }
+            reconciliationTracker.recordQueried(target.reservationId(), now);
+            queriedReservationIds.add(target.reservationId());
             try {
-                var status = deviceStatusQuerySupport.queryDeviceStatus(target.deviceId());
+                var status = deviceObservationSupport.observe(target.deviceId(), null, trigger);
                 reservationLifecycleProcessor.processReservedToRunning(target.reservationId(), status);
             } catch (Exception e) {
                 log.error("lifecycle event=reserved_processing_failed reservationId={} errorType={} errorCode={}",
@@ -86,13 +142,29 @@ public class ProcessReservationLifecycleServiceImpl implements ProcessReservatio
                         getErrorCode(e));
             }
         }
+        return queriedReservationIds;
     }
 
-    private void processRunningToCompleted(List<RunningTarget> targets) {
+    /**
+     * RUNNING 예약 중 조회 차례인 예약을 처리한다. 같은 주기에 RESERVED 단계에서 이미 조회한 예약은 다시 조회하지 않는다.
+     */
+    private void processRunningToCompleted(List<RunningTarget> targets,
+            Set<String> triggeredDeviceIds,
+            Set<Long> queriedReservationIds,
+            LocalDateTime now) {
         for (var target : targets) {
+            if (queriedReservationIds.contains(target.reservationId())) {
+                continue;
+            }
+            final var trigger = resolveTrigger(target
+                    .reservationId(), target.deviceId(), target.interruptionPending(), triggeredDeviceIds, now);
+            if (trigger == null) {
+                continue;
+            }
+            reconciliationTracker.recordQueried(target.reservationId(), now);
             SmartThingsDeviceStatusResDto status;
             try {
-                status = deviceStatusQuerySupport.queryDeviceStatus(target.deviceId());
+                status = deviceObservationSupport.observe(target.deviceId(), target.startTime(), trigger);
                 longRunningReservationMonitor.recordQuerySuccess(target.reservationId());
             } catch (Exception e) {
                 var failures = longRunningReservationMonitor.recordQueryFailure(target.reservationId());
@@ -117,6 +189,21 @@ public class ProcessReservationLifecycleServiceImpl implements ProcessReservatio
                         getErrorCode(e));
             }
         }
+    }
+
+    /**
+     * 이번 주기에 예약의 기기 상태를 조회할 계기를 반환한다. 기기에 새 event가 왔으면 {@code event}, 보정 조회 차례면
+     * {@code reconciliation}, 둘 다 아니면 {@code null}이다.
+     */
+    private String resolveTrigger(Long reservationId,
+            String deviceId,
+            boolean interruptionPending,
+            Set<String> triggeredDeviceIds,
+            LocalDateTime now) {
+        if (triggeredDeviceIds.contains(deviceId)) {
+            return TRIGGER_EVENT;
+        }
+        return reconciliationTracker.isDue(reservationId, interruptionPending, now) ? TRIGGER_RECONCILIATION : null;
     }
 
     /**
