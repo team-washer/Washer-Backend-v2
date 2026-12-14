@@ -105,6 +105,27 @@ class SmartThingsDeviceEventLifecycleQueryTest {
     }
 
     @Nested
+    @DisplayName("updateStatusById 메서드는")
+    class Describe_updateStatusById {
+
+        @Test
+        @DisplayName("아직 RECEIVED인 event면 1을, 다른 쪽이 먼저 바꿨으면 0을 반환한다")
+        void it_reports_whether_this_call_claimed() {
+            // When
+            var firstClaim = repository.updateStatusById(first.getId(),
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    SmartThingsDeviceEventStatus.PROCESSED);
+            var secondClaim = repository.updateStatusById(first.getId(),
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    SmartThingsDeviceEventStatus.PROCESSED);
+
+            // Then
+            assertThat(firstClaim).isEqualTo(1);
+            assertThat(secondClaim).isZero();
+        }
+    }
+
+    @Nested
     @DisplayName("updateStatusByEventTimeBefore 메서드는")
     class Describe_updateStatusByEventTimeBefore {
 

@@ -1,8 +1,8 @@
 package team.washer.server.v2.domain.smartthings.support;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Component;
@@ -19,9 +19,10 @@ import team.washer.server.v2.global.util.DateTimeUtil;
  * webhook inbox에서 아직 처리하지 않은 event를 가져가고, 예약 lifecycle을 바로 처리해야 하는 기기를 골라낸다.
  *
  * <p>
- * 가져간 event는 처리 전에 {@code PROCESSED}로 바꾼다. 아직 {@code RECEIVED}인 event만 바꾸므로 여러
- * 인스턴스가 동시에 가져가도 한쪽만 처리한다. 가져간 뒤 처리에 실패하면 event로는 다시 처리하지 않고, 보정 조회가 그 예약을 다시
- * 확인한다.
+ * 가져간 event는 처리 전에 {@code PROCESSED}로 바꾼다. 처리 계기 event는 행마다 아직
+ * {@code RECEIVED}일 때만 바꾸고, 이 호출이 실제로 바꾼 event의 기기만 반환한다. 여러 인스턴스가 같은 event를
+ * 동시에 가져가려 해도 한쪽만 처리하며, 일부 event만 먼저 가져간 경우에도 다른 인스턴스 몫의 기기를 처리하지 않는다. 처리 계기가
+ * 아닌 event는 한 번에 바꾼다. 가져간 뒤 처리에 실패하면 event로는 다시 처리하지 않고, 보정 조회가 그 예약을 다시 확인한다.
  * </p>
  * <p>
  * 발생한 지 {@link #TRIGGER_LOOKBACK}이 지난 event는 처리 계기로 쓰지 않고 바로 {@code PROCESSED}로
@@ -65,12 +66,25 @@ public class DeviceEventTriggerSupport {
         if (events.isEmpty()) {
             return Set.of();
         }
-        final var claimed = deviceEventRepository.updateStatusByIdIn(events.stream().map(SmartThingsDeviceEvent::getId)
-                .toList(), SmartThingsDeviceEventStatus.RECEIVED, SmartThingsDeviceEventStatus.PROCESSED);
-        if (claimed == 0) {
-            return Set.of();
+        final var nonTriggerIds = events.stream().filter(event -> !isTrigger(event)).map(SmartThingsDeviceEvent::getId)
+                .toList();
+        if (!nonTriggerIds.isEmpty()) {
+            deviceEventRepository.updateStatusByIdIn(nonTriggerIds,
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    SmartThingsDeviceEventStatus.PROCESSED);
         }
-        return events.stream().filter(event -> TRIGGER_ATTRIBUTES.contains(event.getAttribute()))
-                .map(SmartThingsDeviceEvent::getDeviceId).collect(Collectors.toUnmodifiableSet());
+        final var deviceIds = new HashSet<String>();
+        for (final var event : events) {
+            if (isTrigger(event) && deviceEventRepository.updateStatusById(event.getId(),
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    SmartThingsDeviceEventStatus.PROCESSED) == 1) {
+                deviceIds.add(event.getDeviceId());
+            }
+        }
+        return Set.copyOf(deviceIds);
+    }
+
+    private static boolean isTrigger(SmartThingsDeviceEvent event) {
+        return TRIGGER_ATTRIBUTES.contains(event.getAttribute());
     }
 }

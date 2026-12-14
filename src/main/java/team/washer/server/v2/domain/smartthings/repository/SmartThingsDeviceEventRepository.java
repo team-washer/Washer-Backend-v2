@@ -51,6 +51,16 @@ public interface SmartThingsDeviceEventRepository extends JpaRepository<SmartThi
             @Param("to") SmartThingsDeviceEventStatus to);
 
     /**
+     * event 하나가 아직 {@code from} 상태일 때만 {@code to} 상태로 바꾸고 바뀐 건수(0 또는 1)를 반환한다. 다른
+     * 인스턴스가 먼저 바꿨으면 0을 반환하므로 이 호출이 event를 실제로 가져갔는지 알 수 있다.
+     */
+    @Modifying
+    @Query("update SmartThingsDeviceEvent e set e.status = :to where e.id = :id and e.status = :from")
+    int updateStatusById(@Param("id") Long id,
+            @Param("from") SmartThingsDeviceEventStatus from,
+            @Param("to") SmartThingsDeviceEventStatus to);
+
+    /**
      * 한 기기에서 {@code since} 이후에 발생한 event를 발생 시각 순서대로 조회한다.
      */
     List<SmartThingsDeviceEvent> findByDeviceIdAndEventTimeGreaterThanEqualOrderByEventTimeAscIdAsc(String deviceId,

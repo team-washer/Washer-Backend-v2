@@ -3,6 +3,7 @@ package team.washer.server.v2.domain.smartthings.support;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -59,15 +60,42 @@ class DeviceEventTriggerSupportTest {
                     eq(SmartThingsDeviceEventStatus.RECEIVED),
                     any(),
                     any(Limit.class))).thenReturn(events);
-            when(deviceEventRepository.updateStatusByIdIn(List.of(1L, 2L, 3L),
-                    SmartThingsDeviceEventStatus.RECEIVED,
-                    SmartThingsDeviceEventStatus.PROCESSED)).thenReturn(3);
+            when(deviceEventRepository.updateStatusById(anyLong(), any(), any())).thenReturn(1);
 
             // When
             var deviceIds = support.claimTriggeredDeviceIds();
 
             // Then
             assertThat(deviceIds).containsExactlyInAnyOrder("device-1", "device-3");
+            verify(deviceEventRepository).updateStatusByIdIn(List.of(2L),
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    SmartThingsDeviceEventStatus.PROCESSED);
+            verify(deviceEventRepository).updateStatusById(1L,
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    SmartThingsDeviceEventStatus.PROCESSED);
+            verify(deviceEventRepository).updateStatusById(3L,
+                    SmartThingsDeviceEventStatus.RECEIVED,
+                    SmartThingsDeviceEventStatus.PROCESSED);
+        }
+
+        @Test
+        @DisplayName("다른 인스턴스가 일부 event를 먼저 가져갔으면 이 호출이 가져간 event의 기기만 반환한다")
+        void it_returns_only_devices_of_claimed_events() {
+            // Given
+            when(deviceEventRepository.findByStatusAndEventTimeGreaterThanEqualOrderByEventTimeAsc(
+                    eq(SmartThingsDeviceEventStatus.RECEIVED),
+                    any(),
+                    any(Limit.class)))
+                    .thenReturn(List.of(event(1L, "device-1", "washerOperatingState", "machineState"),
+                            event(2L, "device-2", "switch", "switch")));
+            when(deviceEventRepository.updateStatusById(eq(1L), any(), any())).thenReturn(0);
+            when(deviceEventRepository.updateStatusById(eq(2L), any(), any())).thenReturn(1);
+
+            // When
+            var deviceIds = support.claimTriggeredDeviceIds();
+
+            // Then
+            assertThat(deviceIds).containsExactly("device-2");
         }
 
         @Test
@@ -79,7 +107,7 @@ class DeviceEventTriggerSupportTest {
                     any(),
                     any(Limit.class)))
                     .thenReturn(List.of(event(1L, "device-1", "washerOperatingState", "machineState")));
-            when(deviceEventRepository.updateStatusByIdIn(anyList(), any(), any())).thenReturn(0);
+            when(deviceEventRepository.updateStatusById(anyLong(), any(), any())).thenReturn(0);
 
             // When & Then
             assertThat(support.claimTriggeredDeviceIds()).isEmpty();
