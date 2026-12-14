@@ -4,10 +4,13 @@ import org.springframework.context.annotation.Bean;
 
 import feign.Logger;
 import feign.Request;
+import feign.RequestInterceptor;
 import feign.Retryer;
 import feign.codec.EncodeException;
 import feign.codec.Encoder;
 import feign.codec.ErrorDecoder;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
+import team.washer.server.v2.global.thirdparty.smartthings.feign.SmartThingsApiException;
 import team.washer.server.v2.global.thirdparty.smartthings.feign.SmartThingsFeignErrorDecoder;
 import tools.jackson.databind.ObjectMapper;
 
@@ -22,6 +25,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 public class SmartThingsFeignConfig {
 
+    public static final String API_CLIENT_NAME = "smartthings-api";
     public static final int CONNECT_TIMEOUT_MILLIS = 5000;
     public static final int READ_TIMEOUT_MILLIS = 5000;
     public static final int MAX_ATTEMPTS = 2;
@@ -40,8 +44,23 @@ public class SmartThingsFeignConfig {
     }
 
     @Bean
-    public ErrorDecoder smartThingsFeignErrorDecoder() {
-        return new SmartThingsFeignErrorDecoder();
+    public ErrorDecoder smartThingsFeignErrorDecoder(SmartThingsQuotaGuard quotaGuard) {
+        return new SmartThingsFeignErrorDecoder(quotaGuard);
+    }
+
+    /**
+     * 월 호출 한도 초과로 호출이 중단된 동안에는 API 요청을 보내지 않고 402와 같은 예외로 즉시 실패시킨다. 호출 계층은 실제 402
+     * 응답과 같은 오류 코드로 처리한다. 토큰 갱신이 막혀 한도가 풀린 뒤에도 호출하지 못하는 일이 없도록 OAuth 클라이언트에는 적용하지
+     * 않는다.
+     */
+    @Bean
+    public RequestInterceptor smartThingsQuotaGuardInterceptor(SmartThingsQuotaGuard quotaGuard) {
+        return template -> {
+            final var target = template.feignTarget();
+            if (target != null && API_CLIENT_NAME.equals(target.name()) && quotaGuard.isPaused()) {
+                throw new SmartThingsApiException(402);
+            }
+        };
     }
 
     @Bean

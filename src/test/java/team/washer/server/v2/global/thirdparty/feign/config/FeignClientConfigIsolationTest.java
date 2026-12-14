@@ -15,6 +15,7 @@ import org.springframework.context.annotation.Configuration;
 
 import feign.Retryer;
 import team.washer.server.v2.global.thirdparty.feign.client.DiscordWebhookClient;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
 import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsFeignConfig;
 import team.washer.server.v2.global.thirdparty.smartthings.feign.SmartThingsFeignClient;
 import team.washer.server.v2.global.thirdparty.smartthings.feign.SmartThingsOAuthClient;
@@ -24,7 +25,7 @@ class FeignClientConfigIsolationTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class, FeignAutoConfiguration.class))
-            .withUserConfiguration(ScannedFeignConfiguration.class)
+            .withUserConfiguration(ScannedFeignConfiguration.class).withBean(SmartThingsQuotaGuard.class)
             .withPropertyValues("third-party.discord.webhook-url=http://localhost:1",
                     "third-party.smartthings.api-url=http://localhost:1",
                     "third-party.smartthings.oauth-url=http://localhost:1");
