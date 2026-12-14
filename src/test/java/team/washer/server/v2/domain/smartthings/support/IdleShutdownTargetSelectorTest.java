@@ -71,16 +71,28 @@ class IdleShutdownTargetSelectorTest {
         return LocalDateTime.now(clock);
     }
 
-    /** 첫 호출은 전체 보정 조회이므로 한 번 소비해 둔다. */
-    private IdleShutdownTargetSelector afterFirstReconciliation(final IdleShutdownTargetSelector selector) {
-        selector.selectQueryTargets(candidates);
-        clock.advance(Duration.ofMinutes(1));
-        return selector;
+    /** 기기의 직접 조회 값을 현재 시각으로 기록한다. */
+    private void observe(final IdleShutdownTargetSelector selector, final String deviceId, final String value) {
+        selector.recordObservedSwitch(deviceId, value, now());
     }
 
     @Nested
     @DisplayName("selectQueryTargets 메서드는")
     class Describe_selectQueryTargets {
+
+        @Test
+        @DisplayName("선택 시각으로 조회 직전의 현재 시각을 반환한다")
+        void it_returns_selected_time() {
+            // Given
+            final var selector = selector(true);
+            given(deviceEventRepository.findLatestSwitchEvents(anyCollection())).willReturn(List.of());
+
+            // When
+            final var selection = selector.selectQueryTargets(candidates);
+
+            // Then
+            assertThat(selection.selectedAt()).isEqualTo(now());
+        }
 
         @Nested
         @DisplayName("webhook 수신이 꺼져 있으면")
@@ -90,10 +102,11 @@ class IdleShutdownTargetSelectorTest {
             @DisplayName("event를 조회하지 않고 후보 전체를 반환한다")
             void it_returns_all_candidates() {
                 // Given
-                final var selector = afterFirstReconciliation(selector(false));
+                final var selector = selector(false);
+                observe(selector, "device-off", "off");
 
                 // When
-                final var targets = selector.selectQueryTargets(candidates);
+                final var targets = selector.selectQueryTargets(candidates).targets();
 
                 // Then
                 assertThat(targets).containsExactlyElementsOf(candidates);
@@ -102,126 +115,164 @@ class IdleShutdownTargetSelectorTest {
         }
 
         @Nested
-        @DisplayName("첫 호출이거나 보정 주기가 지났으면")
-        class Context_with_full_reconciliation_due {
+        @DisplayName("직접 조회한 기록이 없거나 오래됐으면")
+        class Context_with_direct_check_due {
 
             @Test
-            @DisplayName("후보 전체를 반환한다")
-            void it_returns_all_candidates() {
+            @DisplayName("마지막 event가 off여도 조회한다")
+            void it_queries_without_recent_direct_check() {
                 // Given
                 final var selector = selector(true);
+                given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                        .willReturn(List.of(switchEvent("device-off", "off", now().minusMinutes(5))));
 
                 // When
-                final var first = selector.selectQueryTargets(candidates);
-                clock.advance(IdleShutdownTargetSelector.FULL_RECONCILIATION_INTERVAL);
-                final var afterInterval = selector.selectQueryTargets(candidates);
+                final var targets = selector.selectQueryTargets(List.of(offMachine)).targets();
 
                 // Then
-                assertThat(first).containsExactlyElementsOf(candidates);
-                assertThat(afterInterval).containsExactlyElementsOf(candidates);
-                then(deviceEventRepository).shouldHaveNoInteractions();
+                assertThat(targets).containsExactly(offMachine);
+            }
+
+            @Test
+            @DisplayName("직접 조회 후 보정 주기가 지나면 off였던 기기도 다시 조회한다")
+            void it_queries_after_direct_check_interval() {
+                // Given
+                final var selector = selector(true);
+                observe(selector, "device-off", "off");
+                given(deviceEventRepository.findLatestSwitchEvents(anyCollection())).willReturn(List.of());
+
+                // When
+                final var before = selector.selectQueryTargets(List.of(offMachine)).targets();
+                clock.advance(IdleShutdownTargetSelector.DIRECT_CHECK_INTERVAL);
+                final var after = selector.selectQueryTargets(List.of(offMachine)).targets();
+
+                // Then
+                assertThat(before).isEmpty();
+                assertThat(after).containsExactly(offMachine);
             }
         }
 
         @Nested
-        @DisplayName("보정 주기 사이에는")
-        class Context_between_reconciliations {
+        @DisplayName("보정 주기 안에 직접 조회한 기기는")
+        class Context_with_recent_direct_check {
 
             @Test
-            @DisplayName("마지막 switch event가 off인 기기만 제외한다")
+            @DisplayName("마지막 값이 off인 기기만 제외한다")
             void it_excludes_devices_last_seen_off() {
                 // Given
-                final var selector = afterFirstReconciliation(selector(true));
-                given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
-                        .willReturn(List.of(switchEvent("device-on", "on", now().minusMinutes(5)),
-                                switchEvent("device-off", "off", now().minusMinutes(5))));
+                final var selector = selector(true);
+                observe(selector, "device-on", "on");
+                observe(selector, "device-off", "off");
+                given(deviceEventRepository.findLatestSwitchEvents(anyCollection())).willReturn(List.of());
+                clock.advance(Duration.ofMinutes(1));
 
                 // When
-                final var targets = selector.selectQueryTargets(candidates);
+                final var targets = selector.selectQueryTargets(candidates).targets();
 
                 // Then
                 assertThat(targets).containsExactly(onMachine, unknownMachine);
             }
 
             @Test
+            @DisplayName("직접 조회 이후 켜짐 event가 오면 다시 조회한다")
+            void it_prefers_newer_event() {
+                // Given
+                final var selector = selector(true);
+                observe(selector, "device-off", "off");
+                clock.advance(Duration.ofSeconds(30));
+                given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                        .willReturn(List.of(switchEvent("device-off", "on", now())));
+
+                // When
+                final var targets = selector.selectQueryTargets(List.of(offMachine)).targets();
+
+                // Then
+                assertThat(targets).containsExactly(offMachine);
+            }
+
+            @Test
+            @DisplayName("직접 조회 값이 event보다 최근이면 그 값을 따른다")
+            void it_prefers_newer_observation() {
+                // Given
+                final var selector = selector(true);
+                given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                        .willReturn(List.of(switchEvent("device-on", "on", now().minusMinutes(5))));
+                observe(selector, "device-on", "off");
+
+                // When
+                final var targets = selector.selectQueryTargets(List.of(onMachine)).targets();
+
+                // Then
+                assertThat(targets).isEmpty();
+            }
+
+            @Test
+            @DisplayName("조회를 시작한 시각 이후의 켜짐 event는 늦게 기록된 off 관측값보다 우선한다")
+            void it_uses_query_start_time_for_observation() {
+                // Given
+                final var selector = selector(true);
+                final var queryStartedAt = now();
+                clock.advance(Duration.ofSeconds(20));
+                final var turnedOnAt = now().minusSeconds(10);
+                selector.recordObservedSwitch("device-off", "off", queryStartedAt);
+                given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                        .willReturn(List.of(switchEvent("device-off", "on", turnedOnAt)));
+
+                // When
+                final var targets = selector.selectQueryTargets(List.of(offMachine)).targets();
+
+                // Then
+                assertThat(targets).containsExactly(offMachine);
+            }
+
+            @Test
             @DisplayName("같은 시각 event의 값이 갈리면 켜져 있을 수 있다고 보고 조회한다")
             void it_queries_when_latest_events_conflict() {
                 // Given
-                final var selector = afterFirstReconciliation(selector(true));
-                final var time = now().minusMinutes(5);
+                final var selector = selector(true);
+                observe(selector, "device-off", "off");
+                clock.advance(Duration.ofMinutes(1));
+                final var time = now();
                 given(deviceEventRepository.findLatestSwitchEvents(anyCollection())).willReturn(
                         List.of(switchEvent("device-off", "off", time), switchEvent("device-off", "on", time)));
 
                 // When
-                final var targets = selector.selectQueryTargets(List.of(offMachine));
+                final var targets = selector.selectQueryTargets(List.of(offMachine)).targets();
 
                 // Then
                 assertThat(targets).containsExactly(offMachine);
             }
+        }
 
-            @Test
-            @DisplayName("직접 조회한 값이 event보다 최근이면 그 값을 따른다")
-            void it_prefers_newer_observation() {
-                // Given
-                final var selector = afterFirstReconciliation(selector(true));
-                given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
-                        .willReturn(List.of(switchEvent("device-on", "on", now().minusMinutes(5))));
-                selector.recordObservedSwitch("device-on", "off");
-                selector.recordObservedSwitch("device-unknown", "off");
+        @Test
+        @DisplayName("event 조회에 실패하면 후보 전체를 반환한다")
+        void it_returns_all_candidates_when_lookup_fails() {
+            // Given
+            final var selector = selector(true);
+            observe(selector, "device-off", "off");
+            given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                    .willThrow(new IllegalStateException("db down"));
 
-                // When
-                final var targets = selector.selectQueryTargets(candidates);
+            // When
+            final var targets = selector.selectQueryTargets(candidates).targets();
 
-                // Then
-                assertThat(targets).containsExactly(offMachine);
-            }
+            // Then
+            assertThat(targets).containsExactlyElementsOf(candidates);
+        }
 
-            @Test
-            @DisplayName("직접 조회 이후 켜짐 event가 오면 다시 조회한다")
-            void it_prefers_newer_event() {
-                // Given
-                final var selector = afterFirstReconciliation(selector(true));
-                selector.recordObservedSwitch("device-on", "off");
-                clock.advance(Duration.ofSeconds(30));
-                given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
-                        .willReturn(List.of(switchEvent("device-on", "on", now())));
+        @Test
+        @DisplayName("deviceId가 없는 기기는 조회 대상에 남긴다")
+        void it_keeps_machine_without_device_id() {
+            // Given
+            final var selector = selector(true);
+            final var noDevice = machine(4L, null);
+            given(deviceEventRepository.findLatestSwitchEvents(anyCollection())).willReturn(List.of());
 
-                // When
-                final var targets = selector.selectQueryTargets(List.of(onMachine));
+            // When
+            final var targets = selector.selectQueryTargets(List.of(noDevice)).targets();
 
-                // Then
-                assertThat(targets).containsExactly(onMachine);
-            }
-
-            @Test
-            @DisplayName("event 조회에 실패하면 후보 전체를 반환한다")
-            void it_returns_all_candidates_when_lookup_fails() {
-                // Given
-                final var selector = afterFirstReconciliation(selector(true));
-                given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
-                        .willThrow(new IllegalStateException("db down"));
-
-                // When
-                final var targets = selector.selectQueryTargets(candidates);
-
-                // Then
-                assertThat(targets).containsExactlyElementsOf(candidates);
-            }
-
-            @Test
-            @DisplayName("deviceId가 없는 기기는 조회 대상에 남긴다")
-            void it_keeps_machine_without_device_id() {
-                // Given
-                final var selector = afterFirstReconciliation(selector(true));
-                final var noDevice = machine(4L, null);
-                given(deviceEventRepository.findLatestSwitchEvents(anyCollection())).willReturn(List.of());
-
-                // When
-                final var targets = selector.selectQueryTargets(List.of(noDevice));
-
-                // Then
-                assertThat(targets).containsExactly(noDevice);
-            }
+            // Then
+            assertThat(targets).containsExactly(noDevice);
         }
     }
 

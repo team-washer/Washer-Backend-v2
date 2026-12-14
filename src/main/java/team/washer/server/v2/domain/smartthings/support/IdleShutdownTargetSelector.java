@@ -22,24 +22,25 @@ import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsWeb
  *
  * <p>
  * webhook 수신이 켜져 있으면 마지막으로 알려진 {@code switch} 값이 {@code off}인 기기는 조회하지 않는다. 마지막
- * 값은 webhook event와 이 주기에서 직접 조회한 값 중 더 최근 것을 쓴다. 값이 {@code on}이거나 알 수 없는 기기만
- * 조회해 전원이 켜진 유휴 기기를 찾는다.
+ * 값은 webhook event와 직접 조회한 값 중 더 최근 것을 쓴다. 값이 {@code on}이거나 알 수 없는 기기만 조회해 전원이
+ * 켜진 유휴 기기를 찾는다.
  * </p>
  *
  * <p>
- * event 누락이나 구독 중단에 대비해 {@link #FULL_RECONCILIATION_INTERVAL}마다 한 번은 후보 전체를
- * 조회한다. webhook 수신이 꺼져 있으면 event가 쌓이지 않으므로 매 주기 전체를 조회한다.
+ * event 누락이나 구독 중단에 대비해 기기마다 {@link #DIRECT_CHECK_INTERVAL} 안에 직접 조회한 기록이 없으면
+ * 마지막 값과 관계없이 조회한다. 보정 여부를 기기별 직접 조회 성공 시각으로 판단하므로, 조회에 실패한 기기는 다음 주기에 다시 조회된다.
+ * webhook 수신이 꺼져 있으면 event가 쌓이지 않으므로 매 주기 전체를 조회한다.
  * </p>
  *
  * <p>
- * 직접 조회한 값과 전체 조회 시각은 인스턴스 메모리에만 둔다. 재기동 직후 첫 주기는 전체 조회이므로 값이 비어도 다시 채워진다.
+ * 직접 조회한 값은 인스턴스 메모리에만 둔다. 재기동 직후에는 기록이 없으므로 첫 주기에 전체를 조회한다.
  * </p>
  */
 @Component
 @Slf4j
 public class IdleShutdownTargetSelector {
 
-    public static final Duration FULL_RECONCILIATION_INTERVAL = Duration.ofMinutes(60);
+    public static final Duration DIRECT_CHECK_INTERVAL = Duration.ofMinutes(60);
 
     private static final String SWITCH_OFF = "off";
 
@@ -47,8 +48,6 @@ public class IdleShutdownTargetSelector {
     private final SmartThingsWebhookEnvironment webhookEnvironment;
     private final Clock clock;
     private final Map<String, KnownSwitch> observedSwitches = new ConcurrentHashMap<>();
-
-    private LocalDateTime lastFullReconciliationAt;
 
     @Autowired
     public IdleShutdownTargetSelector(final SmartThingsDeviceEventRepository deviceEventRepository,
@@ -66,23 +65,17 @@ public class IdleShutdownTargetSelector {
     }
 
     /**
-     * 전원 차단 후보 중 이번 주기에 SmartThings 상태를 조회할 기기를 고른다.
+     * 전원 차단 후보 중 이번 주기에 SmartThings 상태를 조회할 기기를 고른다. 반환한 선택 시각은 조회 직전 시각이므로, 조회 결과를
+     * {@link #recordObservedSwitch}로 기록할 때 관측 시각으로 넘긴다.
      *
      * @param candidates
      *            활성 예약이 없고 통세척 중이 아닌 기기
-     * @return 상태를 조회할 기기. 나머지는 전원이 꺼져 있다고 보고 이번 주기에 처리하지 않는다
+     * @return 상태를 조회할 기기와 선택 시각. 선택되지 않은 기기는 전원이 꺼져 있다고 보고 이번 주기에 처리하지 않는다
      */
-    public synchronized List<Machine> selectQueryTargets(final List<Machine> candidates) {
-        if (candidates.isEmpty() || !webhookEnvironment.enabled()) {
-            return candidates;
-        }
-
+    public Selection selectQueryTargets(final List<Machine> candidates) {
         final var now = LocalDateTime.now(clock);
-        if (lastFullReconciliationAt == null
-                || !now.isBefore(lastFullReconciliationAt.plus(FULL_RECONCILIATION_INTERVAL))) {
-            lastFullReconciliationAt = now;
-            log.info("idle shutdown full reconciliation candidates={}", candidates.size());
-            return candidates;
+        if (candidates.isEmpty() || !webhookEnvironment.enabled()) {
+            return new Selection(candidates, now);
         }
 
         final Map<String, KnownSwitch> latestEvents;
@@ -91,20 +84,25 @@ public class IdleShutdownTargetSelector {
         } catch (Exception e) {
             log.warn("idle shutdown switch event lookup failed, querying all candidates errorType={}",
                     e.getClass().getSimpleName());
-            return candidates;
+            return new Selection(candidates, now);
         }
 
-        return candidates.stream().filter(machine -> isPossiblyPoweredOn(machine.getDeviceId(), latestEvents)).toList();
+        final var targets = candidates.stream().filter(machine -> needsQuery(machine.getDeviceId(), latestEvents, now))
+                .toList();
+        return new Selection(targets, now);
     }
 
     /**
-     * 직접 조회했거나 명령으로 바꾼 {@code switch} 값을 기록한다. 값이 없으면 기록하지 않는다.
+     * 직접 조회해 확인한 {@code switch} 값을 기록한다. 값이 없으면 기록하지 않는다.
+     *
+     * @param observedAt
+     *            조회를 시작한 시각. 기록하는 시각을 쓰면 조회 중에 들어온 더 새로운 event를 오래된 관측값이 가릴 수 있다
      */
-    public void recordObservedSwitch(final String deviceId, final String switchValue) {
-        if (deviceId == null || switchValue == null || switchValue.isBlank()) {
+    public void recordObservedSwitch(final String deviceId, final String switchValue, final LocalDateTime observedAt) {
+        if (deviceId == null || switchValue == null || switchValue.isBlank() || observedAt == null) {
             return;
         }
-        observedSwitches.put(deviceId, new KnownSwitch(switchValue, LocalDateTime.now(clock)));
+        observedSwitches.put(deviceId, new KnownSwitch(switchValue, observedAt));
     }
 
     private Map<String, KnownSwitch> findLatestSwitchEvents(final List<Machine> candidates) {
@@ -118,21 +116,30 @@ public class IdleShutdownTargetSelector {
         return latest;
     }
 
-    private boolean isPossiblyPoweredOn(final String deviceId, final Map<String, KnownSwitch> latestEvents) {
+    private boolean needsQuery(final String deviceId,
+            final Map<String, KnownSwitch> latestEvents,
+            final LocalDateTime now) {
         if (deviceId == null) {
             return true;
         }
-        final var fromEvent = latestEvents.get(deviceId);
         final var observed = observedSwitches.get(deviceId);
-        final KnownSwitch latest;
-        if (fromEvent == null) {
-            latest = observed;
-        } else if (observed == null) {
-            latest = fromEvent;
-        } else {
-            latest = observed.at().isBefore(fromEvent.at()) ? fromEvent : observed;
+        if (observed == null || !now.isBefore(observed.at().plus(DIRECT_CHECK_INTERVAL))) {
+            return true;
         }
-        return latest == null || !latest.isOff();
+        final var fromEvent = latestEvents.get(deviceId);
+        final var latest = fromEvent != null && observed.at().isBefore(fromEvent.at()) ? fromEvent : observed;
+        return !latest.isOff();
+    }
+
+    /**
+     * 상태를 조회할 기기와 선택 시각
+     *
+     * @param targets
+     *            상태를 조회할 기기
+     * @param selectedAt
+     *            조회 직전 시각. 조회 결과의 관측 시각으로 쓴다
+     */
+    public record Selection(List<Machine> targets, LocalDateTime selectedAt) {
     }
 
     private record KnownSwitch(String value, LocalDateTime at) {

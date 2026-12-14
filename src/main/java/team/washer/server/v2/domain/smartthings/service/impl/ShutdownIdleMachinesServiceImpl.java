@@ -68,7 +68,8 @@ public class ShutdownIdleMachinesServiceImpl implements ShutdownIdleMachinesServ
             return;
         }
 
-        var queryTargets = idleShutdownTargetSelector.selectQueryTargets(idleCandidates);
+        var selection = idleShutdownTargetSelector.selectQueryTargets(idleCandidates);
+        var queryTargets = selection.targets();
         var assumedOffCount = idleCandidates.size() - queryTargets.size();
         if (queryTargets.isEmpty()) {
             return;
@@ -76,8 +77,9 @@ public class ShutdownIdleMachinesServiceImpl implements ShutdownIdleMachinesServ
 
         var statusMap = deviceStatusQuerySupport
                 .queryAllDevicesStatus(queryTargets.stream().map(Machine::getDeviceId).toList());
-        statusMap.forEach((deviceId, status) -> idleShutdownTargetSelector.recordObservedSwitch(deviceId,
-                status.getSwitchStatus()));
+        // 조회를 시작한 시각으로 기록해야 조회 중에 들어온 더 새로운 event를 오래된 관측값이 가리지 않는다
+        statusMap.forEach((deviceId, status) -> idleShutdownTargetSelector
+                .recordObservedSwitch(deviceId, status.getSwitchStatus(), selection.selectedAt()));
 
         var poweredOff = new ArrayList<String>();
         var operatingPoweredOff = new ArrayList<String>();
@@ -110,9 +112,6 @@ public class ShutdownIdleMachinesServiceImpl implements ShutdownIdleMachinesServ
                     }
                     releaseClaim = result != DeviceShutdownSupport.ShutdownResult.SKIPPED_UNKNOWN
                             || !claim.get().hasUnresolvedCommand();
-                    if (result == DeviceShutdownSupport.ShutdownResult.POWERED_OFF) {
-                        idleShutdownTargetSelector.recordObservedSwitch(machine.getDeviceId(), "off");
-                    }
                     if (result == DeviceShutdownSupport.ShutdownResult.POWERED_OFF && isOperating) {
                         operatingPoweredOff.add(machine.getName());
                         log.warn("operating device without active reservation powered off machine={} deviceId={}",
