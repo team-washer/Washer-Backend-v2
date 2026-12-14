@@ -28,8 +28,10 @@ import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsEventDrive
  * 위함이다. 간격이 차지 않았으면 event를 버리지 않고 남겨 두었다가 간격이 지난 주기에 조회한다.
  * </p>
  * <p>
- * 조회 시각은 조회 성공 여부와 관계없이 기록해 실패한 예약을 매 주기 다시 호출하지 않는다. 인스턴스 메모리에만 두므로 재기동 직후에는
- * 모든 활성 예약을 한 번씩 조회한다.
+ * 조회 시각은 조회 성공 여부와 관계없이 기록해 실패한 예약을 매 주기 다시 호출하지 않는다. 다만 조회나 처리에 실패한 예약은 event
+ * 기반 처리 중이어도 보정 주기까지 기다리지 않고 기존 polling과 같이 30초 뒤에 다시 조회한다. event로 시작한 조회가
+ * 일시적으로 실패해도 완료 처리와 전원 차단이 보정 주기만큼 늦어지지 않게 하기 위함이다. 인스턴스 메모리에만 두므로 재기동 직후에는 모든
+ * 활성 예약을 한 번씩 조회한다.
  * </p>
  */
 @Component
@@ -44,6 +46,7 @@ public class LifecycleReconciliationTracker {
     private final SmartThingsEventDrivenPolicy eventDrivenPolicy;
     private final Map<Long, LocalDateTime> lastQueriedAt = new ConcurrentHashMap<>();
     private final Set<Long> eventPendingReservationIds = ConcurrentHashMap.newKeySet();
+    private final Set<Long> failedReservationIds = ConcurrentHashMap.newKeySet();
 
     /**
      * 예약의 기기에 새 event가 왔음을 기록한다. 다음에 조회할 때까지 유지된다.
@@ -79,8 +82,9 @@ public class LifecycleReconciliationTracker {
             return true;
         }
         final var interval = eventDrivenPolicy.isEnabled() && !pollingRequired
-                ? eventDrivenPolicy.reconciliationInterval()
-                : POLLING_INTERVAL;
+                && !failedReservationIds.contains(reservationId)
+                        ? eventDrivenPolicy.reconciliationInterval()
+                        : POLLING_INTERVAL;
         return !now.isBefore(last.plus(interval));
     }
 
@@ -90,6 +94,14 @@ public class LifecycleReconciliationTracker {
     public void recordQueried(Long reservationId, LocalDateTime now) {
         lastQueriedAt.put(reservationId, now);
         eventPendingReservationIds.remove(reservationId);
+        failedReservationIds.remove(reservationId);
+    }
+
+    /**
+     * 예약의 기기 상태 조회나 처리에 실패했음을 기록한다. 다음 조회까지 30초 간격으로 다시 조회한다.
+     */
+    public void recordFailed(Long reservationId) {
+        failedReservationIds.add(reservationId);
     }
 
     /**
@@ -99,5 +111,6 @@ public class LifecycleReconciliationTracker {
         final var active = Set.copyOf(activeReservationIds);
         lastQueriedAt.keySet().removeIf(reservationId -> !active.contains(reservationId));
         eventPendingReservationIds.removeIf(reservationId -> !active.contains(reservationId));
+        failedReservationIds.removeIf(reservationId -> !active.contains(reservationId));
     }
 }

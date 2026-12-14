@@ -480,6 +480,27 @@ class ProcessReservationLifecycleServiceTest {
         }
 
         @Test
+        @DisplayName("event로 시작한 조회가 실패하면 실패를 기록해 30초 뒤 다시 조회하게 한다")
+        void it_records_failure_when_event_query_fails() {
+            // Given
+            when(deviceEventTriggerSupport.claimTriggeredDeviceIds()).thenReturn(Set.of("device-1", "device-2"));
+            when(reconciliationTracker.isEventDue(anyLong(), any())).thenReturn(true);
+            when(reservationLifecycleProcessor.findReservedTargets())
+                    .thenReturn(List.of(new LifecycleTarget(1L, "device-1")));
+            when(reservationLifecycleProcessor.findRunningTargets())
+                    .thenReturn(List.of(buildRunningTarget(2L, "device-2", false)));
+            when(deviceObservationSupport.observe(any(), any(), anyString()))
+                    .thenThrow(new ErrorCodeException(ErrorCode.SMARTTHINGS_RATE_LIMITED));
+
+            // When
+            processReservationLifecycleService.execute();
+
+            // Then
+            verify(reconciliationTracker).recordFailed(1L);
+            verify(reconciliationTracker).recordFailed(2L);
+        }
+
+        @Test
         @DisplayName("event를 가져오지 못해도 보정 조회는 이어간다")
         void it_continues_when_claim_fails() {
             // Given

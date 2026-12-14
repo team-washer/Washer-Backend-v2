@@ -78,6 +78,28 @@ class LifecycleReconciliationTrackerTest {
     }
 
     @Nested
+    @DisplayName("recordFailed 메서드는")
+    class Describe_recordFailed {
+
+        @Test
+        @DisplayName("event 기반 처리 중이어도 실패한 예약은 30초 뒤에 다시 조회하고, 다시 조회하면 보정 주기로 돌아간다")
+        void it_retries_failed_reservation_with_polling_interval() {
+            // Given
+            when(eventDrivenPolicy.isEnabled()).thenReturn(true);
+            tracker.recordQueried(1L, NOW);
+
+            // When
+            tracker.recordFailed(1L);
+
+            // Then
+            assertThat(tracker.isDue(1L, false, NOW.plusSeconds(29))).isFalse();
+            assertThat(tracker.isDue(1L, false, NOW.plusSeconds(30))).isTrue();
+            tracker.recordQueried(1L, NOW.plusSeconds(30));
+            assertThat(tracker.isDue(1L, false, NOW.plusSeconds(60))).isFalse();
+        }
+    }
+
+    @Nested
     @DisplayName("isEventDue 메서드는")
     class Describe_isEventDue {
 

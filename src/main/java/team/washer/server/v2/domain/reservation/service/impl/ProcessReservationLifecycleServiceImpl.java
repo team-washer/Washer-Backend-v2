@@ -136,6 +136,7 @@ public class ProcessReservationLifecycleServiceImpl implements ProcessReservatio
                 var status = deviceObservationSupport.observe(target.deviceId(), null, trigger);
                 reservationLifecycleProcessor.processReservedToRunning(target.reservationId(), status);
             } catch (Exception e) {
+                reconciliationTracker.recordFailed(target.reservationId());
                 log.error("lifecycle event=reserved_processing_failed reservationId={} errorType={} errorCode={}",
                         target.reservationId(),
                         e.getClass().getSimpleName(),
@@ -170,6 +171,7 @@ public class ProcessReservationLifecycleServiceImpl implements ProcessReservatio
                 status = deviceObservationSupport.observe(target.deviceId(), target.startTime(), trigger);
                 longRunningReservationMonitor.recordQuerySuccess(target.reservationId());
             } catch (Exception e) {
+                reconciliationTracker.recordFailed(target.reservationId());
                 var failures = longRunningReservationMonitor.recordQueryFailure(target.reservationId());
                 log.warn(
                         "lifecycle event=status_query_failed reservationId={} consecutiveFailures={} errorType={} errorCode={}",
@@ -186,6 +188,7 @@ public class ProcessReservationLifecycleServiceImpl implements ProcessReservatio
                     return;
                 }
             } catch (Exception e) {
+                reconciliationTracker.recordFailed(target.reservationId());
                 log.error("lifecycle event=running_processing_failed reservationId={} errorType={} errorCode={}",
                         target.reservationId(),
                         e.getClass().getSimpleName(),
