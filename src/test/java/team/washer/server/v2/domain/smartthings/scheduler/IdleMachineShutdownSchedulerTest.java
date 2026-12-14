@@ -19,6 +19,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import team.washer.server.v2.domain.reservation.service.CancelOverdueReservationService;
 import team.washer.server.v2.domain.smartthings.service.ShutdownIdleMachinesService;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsOperationTimePolicy;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("IdleMachineShutdownScheduler 타임아웃 정리 후 전원 차단 스케줄러")
@@ -35,6 +36,29 @@ class IdleMachineShutdownSchedulerTest {
 
     @Mock
     private SmartThingsOperationTimePolicy operationTimePolicy;
+
+    @Mock
+    private SmartThingsQuotaGuard quotaGuard;
+
+    @Nested
+    @DisplayName("SmartThings 호출 중단 확인")
+    class QuotaPauseTest {
+
+        @Test
+        @DisplayName("호출 한도 초과로 중단된 동안에는 타임아웃 정리와 전원 차단을 모두 건너뛴다")
+        void shouldSkipWhilePaused() {
+            // Given
+            when(operationTimePolicy.isOperationAllowed()).thenReturn(true);
+            when(quotaGuard.isPaused()).thenReturn(true);
+
+            // When
+            idleMachineShutdownScheduler.shutdownIdleMachines();
+
+            // Then
+            verify(cancelOverdueReservationService, never()).execute();
+            verify(shutdownIdleMachinesService, never()).execute();
+        }
+    }
 
     @Nested
     @DisplayName("실행 순서")

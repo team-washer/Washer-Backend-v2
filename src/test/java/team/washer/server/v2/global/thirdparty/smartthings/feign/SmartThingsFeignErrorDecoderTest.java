@@ -1,6 +1,9 @@
 package team.washer.server.v2.global.thirdparty.smartthings.feign;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.BDDMockito.then;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 
 import java.util.List;
 import java.util.Map;
@@ -10,12 +13,41 @@ import org.junit.jupiter.api.Test;
 
 import feign.Request;
 import feign.Response;
+import feign.RetryableException;
 import team.washer.server.v2.global.common.error.code.ErrorCode;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
 
 @DisplayName("SmartThings Feign 오류 계약")
 class SmartThingsFeignErrorDecoderTest {
 
-    private final SmartThingsFeignErrorDecoder decoder = new SmartThingsFeignErrorDecoder();
+    private final SmartThingsQuotaGuard quotaGuard = mock(SmartThingsQuotaGuard.class);
+    private final SmartThingsFeignErrorDecoder decoder = new SmartThingsFeignErrorDecoder(quotaGuard);
+
+    @Test
+    @DisplayName("외부 402는 재시도하지 않고 호출 중단을 기록한다")
+    void recordsPaymentRequiredWithoutRetry() {
+        final var exception = decoder.decode("SmartThingsFeignClient#getDeviceStatus", response(402));
+
+        assertThat(exception).isInstanceOf(SmartThingsApiException.class).isNotInstanceOf(RetryableException.class);
+        then(quotaGuard).should().recordPaymentRequired();
+    }
+
+    @Test
+    @DisplayName("402가 아닌 거절은 호출 중단을 기록하지 않는다")
+    void doesNotPauseOnOtherRejections() {
+        decoder.decode("SmartThingsFeignClient#getDeviceStatus", response(429));
+
+        then(quotaGuard).should(never()).recordPaymentRequired();
+    }
+
+    @Test
+    @DisplayName("외부 402를 호출 한도 초과 오류 코드로 변환하고 claim을 해제한다")
+    void mapsPaymentRequired() {
+        final var exception = SmartThingsErrorMapper.toStatusException(new SmartThingsApiException(402));
+
+        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.SMARTTHINGS_QUOTA_EXCEEDED);
+        assertThat(SmartThingsErrorMapper.shouldReleaseCommandClaim(exception)).isTrue();
+    }
 
     @Test
     @DisplayName("외부 403을 내부 상태 예외로 보존한다")
