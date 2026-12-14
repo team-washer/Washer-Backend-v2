@@ -266,13 +266,15 @@ public class DeviceStatusEventMerger {
 
         /**
          * attribute 하나의 병합 값을 정한다. event가 snapshot보다 늦으면 event 값을, 아니면 snapshot 값을 쓴다.
+         * snapshot에 attribute가 아예 없을 때만 시각 비교 없이 event 값을 쓰고, 값은 있는데 갱신 시각을 알 수 없으면 조회
+         * 범위 안의 오래된 event가 현재 값을 덮어쓰지 않도록 snapshot 값을 유지한다.
          */
         AttributeState resolve(String capability, String attribute, AttributeState snapshotState, boolean gapTracked) {
             final var attributeKey = key(capability, attribute);
             final var event = latestEvents.get(attributeKey);
             final var snapshotTime = parseTimestamp(snapshotState);
-            if (event != null
-                    && (snapshotState == null || snapshotTime == null || event.getEventTime().isAfter(snapshotTime))) {
+            if (event != null && (snapshotState == null
+                    || (snapshotTime != null && event.getEventTime().isAfter(snapshotTime)))) {
                 applied.add(attributeKey);
                 return new AttributeState(event.getValue(),
                         toTimestamp(event.getEventTime()),

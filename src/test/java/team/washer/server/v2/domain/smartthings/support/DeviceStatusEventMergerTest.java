@@ -124,6 +124,38 @@ class DeviceStatusEventMergerTest {
             }
 
             @Test
+            @DisplayName("snapshot 값의 갱신 시각을 알 수 없으면 event로 덮어쓰지 않는다")
+            void it_keeps_snapshot_without_timestamp() {
+                // Given
+                var snapshot = washerStatus(new AttributeState("stop", null, null),
+                        attribute("none", NOW.minusMinutes(1)),
+                        attribute("off", NOW.minusMinutes(1)));
+                var events = List.of(event("washerOperatingState", "machineState", "run", NOW.minusMinutes(20)));
+
+                // When
+                var result = merger.merge(snapshot, events, null, NOW.minusMinutes(30), NOW);
+
+                // Then
+                assertThat(result.status()).isSameAs(snapshot);
+                assertThat(result.status().getOperatingState(true)).isEqualTo(MachineOperatingState.STOP);
+            }
+
+            @Test
+            @DisplayName("snapshot에 attribute가 아예 없으면 event 값을 쓴다")
+            void it_applies_event_when_snapshot_attribute_missing() {
+                // Given
+                var snapshot = washerStatus(null, attribute("wash", NOW.minusMinutes(1)), attribute("on", CYCLE_START));
+                var events = List.of(event("washerOperatingState", "machineState", "run", NOW.minusMinutes(2)));
+
+                // When
+                var result = merge(snapshot, events);
+
+                // Then
+                assertThat(result.status().getOperatingState(true)).isEqualTo(MachineOperatingState.RUN);
+                assertThat(result.eventAppliedAttributes()).containsExactly("washerOperatingState.machineState");
+            }
+
+            @Test
             @DisplayName("다른 attribute의 시각이 더 늦어도 해당 attribute의 최신 event는 반영한다")
             void it_does_not_compare_across_attributes() {
                 // Given
