@@ -38,6 +38,10 @@ import team.washer.server.v2.global.util.DateTimeUtil;
  * 보고 복원하지 않는다.</li>
  * </ol>
  * <p>
+ * 병합 대상은 snapshot의 main component이므로 main component event만 쓴다. 다른 component의 같은
+ * capability/attribute event가 main 상태를 덮어쓰거나 완료 신호로 쓰이지 않도록 하기 위함이다.
+ * </p>
+ * <p>
  * 병합과 함께, snapshot에는 바뀐 값이 있는데 그 값을 알리는 event가 없던 attribute를 event 누락 후보로 반환한다.
  * 보정 조회가 실제로 잡아낸 누락을 운영 로그로 남기기 위한 관측값이며 판정에는 쓰지 않는다.
  * </p>
@@ -87,7 +91,7 @@ public class DeviceStatusEventMerger {
      * @param snapshot
      *            SmartThings에서 직접 조회한 기기 상태
      * @param events
-     *            같은 기기의 event 목록
+     *            같은 기기의 event 목록. main 이외 component의 event는 무시한다
      * @param cycleStart
      *            완료 신호 복원 기준이 되는 예약 시작 시각. RUNNING 예약이 아니면 {@code null}로 두어 복원하지
      *            않는다
@@ -106,7 +110,8 @@ public class DeviceStatusEventMerger {
             return new MergeResult(snapshot, List.of(), false, List.of());
         }
 
-        final var latestEvents = latestEventsByAttribute(events);
+        final var mainEvents = events.stream().filter(event -> MAIN_COMPONENT.equals(event.getComponentId())).toList();
+        final var latestEvents = latestEventsByAttribute(mainEvents);
         final var applied = new ArrayList<String>();
         final var gaps = new ArrayList<String>();
         final var gapBefore = now.minus(EVENT_GAP_GRACE);
@@ -135,7 +140,7 @@ public class DeviceStatusEventMerger {
 
         var completionRecovered = false;
         if (cycleStart != null) {
-            final var recoveredWasherJob = recoverCompletion(events,
+            final var recoveredWasherJob = recoverCompletion(mainEvents,
                     WASHER_CAPABILITY,
                     WASHER_JOB_STATE,
                     WASHER_FINISHED,
@@ -146,7 +151,7 @@ public class DeviceStatusEventMerger {
                 washerJobState = recoveredWasherJob;
                 completionRecovered = true;
             }
-            final var recoveredDryerJob = recoverCompletion(events,
+            final var recoveredDryerJob = recoverCompletion(mainEvents,
                     DRYER_CAPABILITY,
                     DRYER_JOB_STATE,
                     DRYER_FINISHED,

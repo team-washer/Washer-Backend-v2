@@ -63,6 +63,15 @@ class DeviceStatusEventMergerTest {
                 .build();
     }
 
+    private static SmartThingsDeviceEvent subComponentEvent(String capability,
+            String attribute,
+            String value,
+            LocalDateTime eventTime) {
+        return SmartThingsDeviceEvent.builder().eventId("sub" + capability + attribute + eventTime).deviceId("device-1")
+                .componentId("sub").capability(capability).attribute(attribute).value(value).eventTime(eventTime)
+                .build();
+    }
+
     private DeviceStatusEventMerger.MergeResult merge(SmartThingsDeviceStatusResDto snapshot,
             List<SmartThingsDeviceEvent> events) {
         return merger.merge(snapshot, events, CYCLE_START, CYCLE_START, NOW);
@@ -129,6 +138,47 @@ class DeviceStatusEventMergerTest {
                 // Then
                 assertThat(result.status().getJobState(true)).isEqualTo("rinse");
                 assertThat(result.status().getOperatingState(true)).isEqualTo(MachineOperatingState.RUN);
+            }
+        }
+
+        @Nested
+        @DisplayName("main 이외 component의 event가 있으면")
+        class Context_otherComponentEvent {
+
+            @Test
+            @DisplayName("더 최신이어도 main 상태에 반영하지 않는다")
+            void it_ignores_other_component_attribute() {
+                // Given
+                var snapshot = washerStatus(attribute("run", CYCLE_START.plusMinutes(1)),
+                        attribute("wash", CYCLE_START.plusMinutes(1)),
+                        attribute("on", CYCLE_START));
+                var events = List
+                        .of(subComponentEvent("washerOperatingState", "machineState", "stop", NOW.minusSeconds(10)));
+
+                // When
+                var result = merge(snapshot, events);
+
+                // Then
+                assertThat(result.status()).isSameAs(snapshot);
+                assertThat(result.eventAppliedAttributes()).isEmpty();
+            }
+
+            @Test
+            @DisplayName("완료 event여도 jobState를 복원하지 않는다")
+            void it_ignores_other_component_finish() {
+                // Given
+                var snapshot = washerStatus(attribute("stop", NOW.minusMinutes(1)),
+                        attribute("none", NOW.minusMinutes(1)),
+                        attribute("off", NOW.minusMinutes(1)));
+                var events = List
+                        .of(subComponentEvent("washerOperatingState", "washerJobState", "finish", NOW.minusMinutes(2)));
+
+                // When
+                var result = merge(snapshot, events);
+
+                // Then
+                assertThat(result.completionRecovered()).isFalse();
+                assertThat(result.status().isJobStateFinished(true)).isFalse();
             }
         }
 
