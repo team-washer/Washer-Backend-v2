@@ -75,7 +75,7 @@ class DeviceStatusEventMergerTest {
 
     private DeviceStatusEventMerger.MergeResult merge(SmartThingsDeviceStatusResDto snapshot,
             List<SmartThingsDeviceEvent> events) {
-        return merger.merge(snapshot, events, CYCLE_START, CYCLE_START, NOW);
+        return merger.merge(snapshot, events, List.of(), CYCLE_START, CYCLE_START, NOW);
     }
 
     @Nested
@@ -134,7 +134,7 @@ class DeviceStatusEventMergerTest {
                 var events = List.of(event("washerOperatingState", "machineState", "run", NOW.minusMinutes(20)));
 
                 // When
-                var result = merger.merge(snapshot, events, null, NOW.minusMinutes(30), NOW);
+                var result = merger.merge(snapshot, events, List.of(), null, NOW.minusMinutes(30), NOW);
 
                 // Then
                 assertThat(result.status()).isSameAs(snapshot);
@@ -317,6 +317,75 @@ class DeviceStatusEventMergerTest {
         }
 
         @Nested
+        @DisplayName("완료 event가 일반 병합 조회 범위 밖에 있어 완료 이력으로 따로 받으면")
+        class Context_completionHistoryOutsideWindow {
+
+            private final LocalDateTime longCycleStart = NOW.minusHours(9);
+            private final LocalDateTime since = NOW.minusHours(6);
+
+            @Test
+            @DisplayName("완료 이력의 finish로 리셋된 jobState를 복원하고 attribute 병합에는 쓰지 않는다")
+            void it_recovers_from_history() {
+                // Given
+                var finishedAt = NOW.minusHours(8);
+                var snapshot = washerStatus(attribute("stop", finishedAt.plusMinutes(1)),
+                        attribute("none", finishedAt.plusMinutes(1)),
+                        attribute("off", finishedAt.plusMinutes(1)));
+                var history = List.of(event("washerOperatingState", "washerJobState", "finish", finishedAt),
+                        event("washerOperatingState", "washerJobState", "none", finishedAt.plusMinutes(1)));
+
+                // When
+                var result = merger.merge(snapshot, List.of(), history, longCycleStart, since, NOW);
+
+                // Then
+                assertThat(result.completionRecovered()).isTrue();
+                assertThat(result.status().isJobStateFinished(true)).isTrue();
+                assertThat(result.status().getJobStateTimestamp(true)).isEqualTo(timestamp(finishedAt));
+                assertThat(result.eventAppliedAttributes()).isEmpty();
+            }
+
+            @Test
+            @DisplayName("완료 이력 안에서 완료 뒤 새 사이클이 시작됐으면 복원하지 않는다")
+            void it_does_not_recover_after_restart_in_history() {
+                // Given
+                var finishedAt = NOW.minusHours(8);
+                var snapshot = washerStatus(attribute("stop", NOW.minusHours(7)),
+                        attribute("none", NOW.minusHours(7)),
+                        attribute("off", NOW.minusHours(7)));
+                var history = List.of(event("washerOperatingState", "washerJobState", "finish", finishedAt),
+                        event("washerOperatingState", "washerJobState", "aIRinse", finishedAt.plusMinutes(30)));
+
+                // When
+                var result = merger.merge(snapshot, List.of(), history, longCycleStart, since, NOW);
+
+                // Then
+                assertThat(result.completionRecovered()).isFalse();
+                assertThat(result.status().isJobStateReset(true)).isTrue();
+            }
+
+            @Test
+            @DisplayName("일반 병합 event에서 완료 뒤 새 사이클이 시작됐으면 복원하지 않는다")
+            void it_does_not_recover_after_restart_in_window() {
+                // Given
+                var finishedAt = NOW.minusHours(8);
+                var snapshot = washerStatus(attribute("stop", NOW.minusMinutes(5)),
+                        attribute("none", NOW.minusMinutes(5)),
+                        attribute("off", NOW.minusMinutes(5)));
+                var history = List.of(event("washerOperatingState", "washerJobState", "finish", finishedAt));
+                var events = List.of(
+                        event("washerOperatingState", "washerJobState", "weightSensing", NOW.minusHours(1)),
+                        event("washerOperatingState", "washerJobState", "none", NOW.minusMinutes(5)));
+
+                // When
+                var result = merger.merge(snapshot, events, history, longCycleStart, since, NOW);
+
+                // Then
+                assertThat(result.completionRecovered()).isFalse();
+                assertThat(result.status().isJobStateReset(true)).isTrue();
+            }
+        }
+
+        @Nested
         @DisplayName("완료 event가 복원 조건을 벗어나면")
         class Context_completionEventOutOfCycle {
 
@@ -347,7 +416,7 @@ class DeviceStatusEventMergerTest {
                 var events = List.of(event("washerOperatingState", "washerJobState", "finish", NOW.minusMinutes(2)));
 
                 // When
-                var result = merger.merge(snapshot, events, null, CYCLE_START, NOW);
+                var result = merger.merge(snapshot, events, List.of(), null, CYCLE_START, NOW);
 
                 // Then
                 assertThat(result.completionRecovered()).isFalse();

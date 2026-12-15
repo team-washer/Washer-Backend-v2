@@ -162,4 +162,113 @@ class SmartThingsDeviceEventLifecycleQueryTest {
             assertThat(events).extracting(SmartThingsDeviceEvent::getEventId).containsExactly("event-2", "event-1");
         }
     }
+
+    private SmartThingsDeviceEvent saveJobState(String eventId,
+            String componentId,
+            String capability,
+            String attribute,
+            String value,
+            LocalDateTime eventTime) {
+        return repository
+                .save(SmartThingsDeviceEvent.builder().eventId(eventId).deviceId("device-1").componentId(componentId)
+                        .capability(capability).attribute(attribute).value(value).eventTime(eventTime).build());
+    }
+
+    @Nested
+    @DisplayName("findLatestCompletionEvents 메서드는")
+    class Describe_findLatestCompletionEvents {
+
+        @Test
+        @DisplayName("사이클 시작 이후 main component의 완료 event 중 가장 늦은 것을 반환한다")
+        void it_returns_latest_completion_since_cycle_start() {
+            // Given
+            var cycleStart = BASE.minusDays(2);
+            saveJobState("finish-before-cycle",
+                    "main",
+                    "washerOperatingState",
+                    "washerJobState",
+                    "finish",
+                    cycleStart.minusMinutes(1));
+            saveJobState("finish-old", "main", "washerOperatingState", "washerJobState", "finish", BASE.minusHours(20));
+            saveJobState("finish-latest",
+                    "main",
+                    "washerOperatingState",
+                    "washerJobState",
+                    "finish",
+                    BASE.minusHours(10));
+            saveJobState("finish-sub", "sub", "washerOperatingState", "washerJobState", "finish", BASE.minusHours(9));
+            saveJobState("spin-after", "main", "washerOperatingState", "washerJobState", "aISpin", BASE.minusHours(8));
+            entityManager.flush();
+            entityManager.clear();
+
+            // When
+            var events = repository.findLatestCompletionEvents("device-1", cycleStart, Limit.of(1));
+
+            // Then
+            assertThat(events).extracting(SmartThingsDeviceEvent::getEventId).containsExactly("finish-latest");
+        }
+
+        @Test
+        @DisplayName("건조기 finished event도 완료 event로 찾는다")
+        void it_returns_dryer_finished() {
+            // Given
+            saveJobState("dryer-finished",
+                    "main",
+                    "dryerOperatingState",
+                    "dryerJobState",
+                    "finished",
+                    BASE.minusHours(7));
+            entityManager.flush();
+            entityManager.clear();
+
+            // When
+            var events = repository.findLatestCompletionEvents("device-1", BASE.minusHours(8), Limit.of(1));
+
+            // Then
+            assertThat(events).extracting(SmartThingsDeviceEvent::getEventId).containsExactly("dryer-finished");
+        }
+
+        @Test
+        @DisplayName("사이클 시작 이후 완료 event가 없으면 빈 목록을 반환한다")
+        void it_returns_empty_without_completion() {
+            // Given
+            saveJobState("rinse", "main", "washerOperatingState", "washerJobState", "aIRinse", BASE.minusHours(7));
+            entityManager.flush();
+            entityManager.clear();
+
+            // When
+            var events = repository.findLatestCompletionEvents("device-1", BASE.minusHours(8), Limit.of(1));
+
+            // Then
+            assertThat(events).isEmpty();
+        }
+    }
+
+    @Nested
+    @DisplayName("findMainAttributeEventsBetween 메서드는")
+    class Describe_findMainAttributeEventsBetween {
+
+        @Test
+        @DisplayName("main component의 해당 attribute event만 [from, until) 범위에서 발생 순서대로 반환한다")
+        void it_returns_main_attribute_events_in_range() {
+            // Given
+            var from = BASE.minusHours(10);
+            var until = BASE.minusHours(6);
+            saveJobState("before", "main", "washerOperatingState", "washerJobState", "spin", from.minusSeconds(1));
+            saveJobState("finish", "main", "washerOperatingState", "washerJobState", "finish", from);
+            saveJobState("none", "main", "washerOperatingState", "washerJobState", "none", from.plusMinutes(1));
+            saveJobState("machine", "main", "washerOperatingState", "machineState", "stop", from.plusMinutes(1));
+            saveJobState("sub", "sub", "washerOperatingState", "washerJobState", "wash", from.plusMinutes(2));
+            saveJobState("at-until", "main", "washerOperatingState", "washerJobState", "wash", until);
+            entityManager.flush();
+            entityManager.clear();
+
+            // When
+            var events = repository
+                    .findMainAttributeEventsBetween("device-1", "washerOperatingState", "washerJobState", from, until);
+
+            // Then
+            assertThat(events).extracting(SmartThingsDeviceEvent::getEventId).containsExactly("finish", "none");
+        }
+    }
 }
