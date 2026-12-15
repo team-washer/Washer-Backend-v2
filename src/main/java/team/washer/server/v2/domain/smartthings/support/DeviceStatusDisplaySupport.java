@@ -52,7 +52,8 @@ import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsWeb
  * {@link IdleShutdownTargetSelector#findKnownOffDeviceIds}가 전원이 꺼져 있다고 판단한 기기는
  * SmartThings를 호출하지 않고 전원 꺼짐·대기 상태({@code switch=off},
  * {@code machineState=stop}, {@code jobState=none})를 반환한다. 실제로 꺼진 기기를 조회했을 때와
- * 같은 값이다.</li>
+ * 같은 값이다. 켜짐 event가 유실돼도 캐시 경로보다 오래 틀리지 않도록, {@code off} 값을 event 무효화용 유지 시간 안에
+ * 확인한 기기만 이렇게 처리하고 나머지는 캐시 경로로 보낸다.</li>
  * <li>나머지 기기는 기기별 캐시를 쓴다. 진행 중인 조회는 유지 시간과 관계없이 함께 기다리고(single-flight), 완료된 값은
  * 유지 시간 안에서만 재사용한다. 실패한 조회는 캐시에 남기지 않으므로 다음 요청이 바로 다시 조회한다.</li>
  * <li>webhook 수신이 켜져 있으면 캐시 값의 조회 시작 이후에 서버가 저장한 event가 있는 기기는 유지 시간 전이라도 다시
@@ -148,7 +149,7 @@ public class DeviceStatusDisplaySupport {
         final var targetIds = deviceIds.stream().filter(Objects::nonNull).distinct().toList();
         final var now = clock.instant();
 
-        final var knownOffIds = idleShutdownTargetSelector.findKnownOffDeviceIds(targetIds);
+        final var knownOffIds = idleShutdownTargetSelector.findKnownOffDeviceIds(targetIds, eventInvalidatedTtl);
         final var queryIds = targetIds.stream().filter(deviceId -> !knownOffIds.contains(deviceId)).toList();
         final var freshness = resolveFreshness(queryIds, now);
         final var paused = quotaGuard.isPaused();
