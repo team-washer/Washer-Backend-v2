@@ -4,10 +4,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -81,7 +84,7 @@ public class IdleShutdownTargetSelector {
 
         final Map<String, KnownSwitch> latestEvents;
         try {
-            latestEvents = findLatestSwitchEvents(candidates);
+            latestEvents = findLatestSwitchEvents(candidates.stream().map(Machine::getDeviceId).toList());
         } catch (Exception e) {
             log.warn("idle shutdown switch event lookup failed, querying all candidates errorType={}",
                     e.getClass().getSimpleName());
@@ -91,6 +94,38 @@ public class IdleShutdownTargetSelector {
         final var targets = candidates.stream().filter(machine -> needsQuery(machine.getDeviceId(), latestEvents, now))
                 .toList();
         return new Selection(targets, now);
+    }
+
+    /**
+     * 마지막으로 알려진 {@code switch} 값이 {@code off}라서 {@link #selectQueryTargets}가 조회하지
+     * 않을 기기를 고른다. 규칙은 {@link #selectQueryTargets}와 같다. 직접 조회 기록이
+     * {@link #DIRECT_CHECK_INTERVAL} 안에 있고, 그 기록과 webhook event 중 더 최근 값이
+     * {@code off}인 기기만 포함한다.
+     *
+     * <p>
+     * 직접 조회 기록은 유휴 기기 전원 차단 주기만 남긴다. 이 메서드는 기록을 바꾸지 않으므로 다른 경로에서 호출해도 전원 차단 대상 선택에
+     * 영향을 주지 않는다.
+     * </p>
+     *
+     * @param deviceIds
+     *            확인할 기기 ID
+     * @return 전원이 꺼져 있다고 볼 수 있는 기기 ID. webhook 수신이 꺼져 있거나 event 조회에 실패하면 빈 집합
+     */
+    public Set<String> findKnownOffDeviceIds(final Collection<String> deviceIds) {
+        if (deviceIds == null || deviceIds.isEmpty() || !webhookEnvironment.enabled()) {
+            return Set.of();
+        }
+        final var now = LocalDateTime.now(clock);
+        final Map<String, KnownSwitch> latestEvents;
+        try {
+            latestEvents = findLatestSwitchEvents(deviceIds);
+        } catch (Exception e) {
+            log.warn("known off device lookup failed, treating all devices as unknown errorType={}",
+                    e.getClass().getSimpleName());
+            return Set.of();
+        }
+        return deviceIds.stream().filter(deviceId -> deviceId != null && !needsQuery(deviceId, latestEvents, now))
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -107,8 +142,8 @@ public class IdleShutdownTargetSelector {
         observedSwitches.put(deviceId, new KnownSwitch(switchValue, observedAt.truncatedTo(ChronoUnit.SECONDS)));
     }
 
-    private Map<String, KnownSwitch> findLatestSwitchEvents(final List<Machine> candidates) {
-        final var deviceIds = candidates.stream().map(Machine::getDeviceId).filter(id -> id != null).toList();
+    private Map<String, KnownSwitch> findLatestSwitchEvents(final Collection<String> candidateDeviceIds) {
+        final var deviceIds = candidateDeviceIds.stream().filter(id -> id != null).toList();
         final var latest = new HashMap<String, KnownSwitch>();
         for (final SmartThingsDeviceEvent event : deviceEventRepository.findLatestSwitchEvents(deviceIds)) {
             final var known = new KnownSwitch(event.getValue(), event.getEventTime());
