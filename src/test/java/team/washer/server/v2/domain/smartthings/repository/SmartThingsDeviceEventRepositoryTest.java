@@ -80,4 +80,32 @@ class SmartThingsDeviceEventRepositoryTest {
         // Then
         assertThat(events).isEmpty();
     }
+
+    @Test
+    @DisplayName("요청한 기기의 event 중 기준 시각보다 늦게 저장된 것만 반환한다")
+    void returnsEventsReceivedAfterSinceForRequestedDevices() {
+        // Given
+        persist("device-1", "washerOperatingState", "washerJobState", "wash", BASE);
+        persist("device-1", "washerOperatingState", "washerJobState", "rinse", BASE.plusMinutes(10));
+        persist("device-2", "switch", "switch", "on", BASE.plusMinutes(10));
+        entityManager.flush();
+        setCreatedAt("event-0", BASE);
+        setCreatedAt("event-1", BASE.plusSeconds(30));
+        setCreatedAt("event-2", BASE.plusSeconds(30));
+        entityManager.clear();
+
+        // When
+        final var events = deviceEventRepository.findByCreatedAtGreaterThanAndDeviceIdIn(BASE.plusSeconds(10),
+                List.of("device-1"));
+
+        // Then
+        assertThat(events).extracting(SmartThingsDeviceEvent::getEventId).containsExactly("event-1");
+    }
+
+    /** 저장 시각은 auditing이 채우고 수정할 수 없으므로 테스트에서만 직접 바꾼다. */
+    private void setCreatedAt(final String eventId, final LocalDateTime createdAt) {
+        entityManager.getEntityManager()
+                .createNativeQuery("update smartthings_device_events set created_at = ?1 where event_id = ?2")
+                .setParameter(1, createdAt).setParameter(2, eventId).executeUpdate();
+    }
 }

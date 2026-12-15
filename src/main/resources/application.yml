@@ -62,6 +62,9 @@ third-party:
     lifecycle:
       event-driven-enabled: ${SMARTTHINGS_LIFECYCLE_EVENT_DRIVEN_ENABLED:false}
       reconciliation-interval-seconds: ${SMARTTHINGS_LIFECYCLE_RECONCILIATION_INTERVAL_SECONDS:300}
+    display-cache:
+      ttl-seconds: ${SMARTTHINGS_DISPLAY_CACHE_TTL_SECONDS:3}
+      event-invalidated-ttl-seconds: ${SMARTTHINGS_DISPLAY_CACHE_EVENT_INVALIDATED_TTL_SECONDS:60}
   datagsm:
     client-secret: ${THIRD_PARTY_DATAGSM_CLIENT_SECRET:your-client-secret}
     client-id: ${THIRD_PARTY_DATAGSM_CLIENT_ID:your-client-id}
