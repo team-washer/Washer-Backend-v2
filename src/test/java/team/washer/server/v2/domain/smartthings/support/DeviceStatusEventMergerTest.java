@@ -9,6 +9,7 @@ import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import team.washer.server.v2.domain.smartthings.dto.response.SmartThingsDeviceStatusResDto;
 import team.washer.server.v2.domain.smartthings.dto.response.SmartThingsDeviceStatusResDto.AttributeState;
@@ -287,6 +288,27 @@ class DeviceStatusEventMergerTest {
 
                 // When
                 var result = merge(snapshot, events);
+
+                // Then
+                assertThat(result.completionRecovered()).isFalse();
+                assertThat(result.status().isJobStateReset(true)).isTrue();
+            }
+
+            @Test
+            @DisplayName("완료 event와 같은 시각의 진행 단계 event가 더 뒤에 저장됐으면 새 사이클로 보고 복원하지 않는다")
+            void it_does_not_recover_after_restart_at_same_time() {
+                // Given
+                var eventTime = NOW.minusMinutes(5);
+                var snapshot = washerStatus(attribute("stop", NOW.minusMinutes(1)),
+                        attribute("none", NOW.minusMinutes(1)),
+                        attribute("off", NOW.minusMinutes(1)));
+                var finished = event("washerOperatingState", "washerJobState", "finish", eventTime);
+                var restarted = event("washerOperatingState", "washerJobState", "wash", eventTime);
+                ReflectionTestUtils.setField(finished, "id", 1L);
+                ReflectionTestUtils.setField(restarted, "id", 2L);
+
+                // When
+                var result = merge(snapshot, List.of(restarted, finished));
 
                 // Then
                 assertThat(result.completionRecovered()).isFalse();

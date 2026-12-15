@@ -212,7 +212,7 @@ public class DeviceStatusEventMerger {
         }
         final var restartedAfterFinish = events.stream()
                 .anyMatch(event -> isAttribute(event, capability, jobAttribute)
-                        && event.getEventTime().isAfter(finishedEvent.getEventTime())
+                        && EVENT_ORDER.compare(event, finishedEvent) > 0
                         && !finishedValue.equalsIgnoreCase(event.getValue()) && !isResetValue(event.getValue()));
         if (restartedAfterFinish) {
             return mergedJobState;
