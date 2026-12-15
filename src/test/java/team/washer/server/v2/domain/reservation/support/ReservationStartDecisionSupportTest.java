@@ -96,6 +96,16 @@ class ReservationStartDecisionSupportTest {
         }
 
         @Test
+        @DisplayName("machineState가 없어도 AI 코스 jobState(aISpin·aIDrying)가 있으면 STARTED를 반환한다")
+        void shouldStart_WhenAiCourseJobStateExists() {
+            var washer = washerStatus(null, "aISpin", null);
+            var dryer = dryerStatus(null, "aIDrying", null);
+
+            assertThat(reservationStartDecisionSupport.decide(washer, WASHER)).isEqualTo(StartDecision.STARTED);
+            assertThat(reservationStartDecisionSupport.decide(dryer, DRYER)).isEqualTo(StartDecision.STARTED);
+        }
+
+        @Test
         @DisplayName("건조기 active jobState가 있으면 STARTED를 반환한다")
         void shouldStartDryer_WhenActiveJobStateExists() {
             var status = dryerStatus(null, "drying", null);
