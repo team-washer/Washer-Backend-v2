@@ -75,7 +75,7 @@ class DeviceStatusEventMergerTest {
 
     private DeviceStatusEventMerger.MergeResult merge(SmartThingsDeviceStatusResDto snapshot,
             List<SmartThingsDeviceEvent> events) {
-        return merger.merge(snapshot, events, CYCLE_START, CYCLE_START, NOW);
+        return merger.merge(snapshot, events, List.of(), CYCLE_START, CYCLE_START, NOW);
     }
 
     @Nested
@@ -134,7 +134,7 @@ class DeviceStatusEventMergerTest {
                 var events = List.of(event("washerOperatingState", "machineState", "run", NOW.minusMinutes(20)));
 
                 // When
-                var result = merger.merge(snapshot, events, null, NOW.minusMinutes(30), NOW);
+                var result = merger.merge(snapshot, events, List.of(), null, NOW.minusMinutes(30), NOW);
 
                 // Then
                 assertThat(result.status()).isSameAs(snapshot);
@@ -347,7 +347,7 @@ class DeviceStatusEventMergerTest {
                 var events = List.of(event("washerOperatingState", "washerJobState", "finish", NOW.minusMinutes(2)));
 
                 // When
-                var result = merger.merge(snapshot, events, null, CYCLE_START, NOW);
+                var result = merger.merge(snapshot, events, List.of(), null, CYCLE_START, NOW);
 
                 // Then
                 assertThat(result.completionRecovered()).isFalse();

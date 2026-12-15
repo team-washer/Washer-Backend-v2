@@ -7,6 +7,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import org.springframework.stereotype.Component;
 
@@ -35,7 +36,8 @@ import team.washer.server.v2.global.util.DateTimeUtil;
  * <li>완료 신호 복원: 사이클 시작 이후 finish(세탁기)/finished(건조기) event를 받았는데, 병합한 jobState가
  * none/공백으로 리셋됐고 기기가 run/pause가 아니면 jobState를 그 완료 event 값으로 되돌린다. 완료 신호는 수십 초만
  * 유지돼 조회 시점에는 이미 사라졌을 수 있기 때문이다. 완료 event 뒤에 다른 진행 단계 event가 있으면 새 사이클이 시작된 것으로
- * 보고 복원하지 않는다.</li>
+ * 보고 복원하지 않는다. 일반 병합 event의 조회 범위 상한 밖으로 밀려난 완료 event는 호출 측이 따로 넘긴 완료 이력으로 함께
+ * 본다.</li>
  * </ol>
  * <p>
  * 병합 대상은 snapshot의 main component이므로 main component event만 쓴다. 다른 component의 같은
@@ -92,6 +94,9 @@ public class DeviceStatusEventMerger {
      *            SmartThings에서 직접 조회한 기기 상태
      * @param events
      *            같은 기기의 event 목록. main 이외 component의 event는 무시한다
+     * @param completionHistory
+     *            {@code events} 조회 범위 밖에서 따로 조회한 완료 event와 그 뒤 같은 attribute event.
+     *            완료 신호 복원에만 쓰고 attribute 병합과 누락 후보 판정에는 쓰지 않는다
      * @param cycleStart
      *            완료 신호 복원 기준이 되는 예약 시작 시각. RUNNING 예약이 아니면 {@code null}로 두어 복원하지
      *            않는다
@@ -102,6 +107,7 @@ public class DeviceStatusEventMerger {
      */
     public MergeResult merge(SmartThingsDeviceStatusResDto snapshot,
             List<SmartThingsDeviceEvent> events,
+            List<SmartThingsDeviceEvent> completionHistory,
             LocalDateTime cycleStart,
             LocalDateTime since,
             LocalDateTime now) {
@@ -140,7 +146,9 @@ public class DeviceStatusEventMerger {
 
         var completionRecovered = false;
         if (cycleStart != null) {
-            final var recoveredWasherJob = recoverCompletion(mainEvents,
+            final var completionEvents = Stream.concat(completionHistory.stream(), events.stream())
+                    .filter(event -> MAIN_COMPONENT.equals(event.getComponentId())).toList();
+            final var recoveredWasherJob = recoverCompletion(completionEvents,
                     WASHER_CAPABILITY,
                     WASHER_JOB_STATE,
                     WASHER_FINISHED,
@@ -151,7 +159,7 @@ public class DeviceStatusEventMerger {
                 washerJobState = recoveredWasherJob;
                 completionRecovered = true;
             }
-            final var recoveredDryerJob = recoverCompletion(mainEvents,
+            final var recoveredDryerJob = recoverCompletion(completionEvents,
                     DRYER_CAPABILITY,
                     DRYER_JOB_STATE,
                     DRYER_FINISHED,

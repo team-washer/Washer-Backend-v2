@@ -81,7 +81,7 @@ class DeviceObservationSupportTest {
             when(eventDrivenPolicy.isEnabled()).thenReturn(true);
             when(deviceEventRepository.findByDeviceIdAndEventTimeGreaterThanEqualOrderByEventTimeAscIdAsc("device-1",
                     cycleStart)).thenReturn(List.of());
-            when(merger.merge(eq(snapshot), eq(List.of()), eq(cycleStart), eq(cycleStart), any()))
+            when(merger.merge(eq(snapshot), eq(List.of()), eq(List.of()), eq(cycleStart), eq(cycleStart), any()))
                     .thenReturn(new DeviceStatusEventMerger.MergeResult(merged, List.of(), true, List.of()));
 
             // When
