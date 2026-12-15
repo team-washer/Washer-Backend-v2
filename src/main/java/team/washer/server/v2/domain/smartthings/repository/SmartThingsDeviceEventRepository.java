@@ -29,6 +29,14 @@ public interface SmartThingsDeviceEventRepository extends JpaRepository<SmartThi
             """)
     List<SmartThingsDeviceEvent> findLatestSwitchEvents(@Param("deviceIds") Collection<String> deviceIds);
 
+    /**
+     * 지정한 기기의 event 중 서버가 {@code since}보다 늦게 저장한 것을 조회한다. 표시용 상태 캐시가 자기 조회 이후에 받은
+     * event가 있는지 확인하는 데 쓴다. {@code since}를 최근 시각으로 주면 {@code created_at} 인덱스로 짧은
+     * 범위만 읽는다.
+     */
+    List<SmartThingsDeviceEvent> findByCreatedAtGreaterThanAndDeviceIdIn(LocalDateTime since,
+            Collection<String> deviceIds);
+
     @Modifying
     @Query("delete from SmartThingsDeviceEvent e where e.createdAt < :threshold")
     int deleteCreatedBefore(@Param("threshold") LocalDateTime threshold);
