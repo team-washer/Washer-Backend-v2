@@ -364,13 +364,36 @@ class DeviceStatusDisplaySupportTest {
             }
 
             @Test
-            @DisplayName("조회를 시작하기 전에 저장된 event로는 캐시 값을 버리지 않는다")
+            @DisplayName("저장 시각이 잘려 조회 시작 직전으로 보이는 event가 있으면 다시 조회한다")
+            void it_reloads_when_truncated_event_received() {
+                // Given
+                final var support = support(true);
+                final var before = runningStatus("wash");
+                final var after = runningStatus("rinse");
+                given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID)).willReturn(before, after);
+                // 조회 시작 직후에 저장됐지만 DB 정밀도로 잘려 조회 시작보다 앞선 시각으로 읽힌 event
+                final var truncatedEvent = receivedEvent(DEVICE_ID, Duration.ofMillis(-500));
+                support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                clock.advance(Duration.ofSeconds(10));
+                given(deviceEventRepository.findByCreatedAtGreaterThanAndDeviceIdIn(any(), anyCollection()))
+                        .willReturn(List.of(truncatedEvent));
+
+                // When
+                final var result = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+
+                // Then
+                assertThat(result).containsEntry(DEVICE_ID, after);
+                then(deviceStatusQuerySupport).should(times(2)).queryDeviceStatus(DEVICE_ID);
+            }
+
+            @Test
+            @DisplayName("비교 여유보다 먼저 저장된 event로는 캐시 값을 버리지 않는다")
             void it_keeps_cache_for_older_event() {
                 // Given
                 final var support = support(true);
                 final var status = runningStatus("wash");
                 given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID)).willReturn(status);
-                final var olderEvent = receivedEvent(DEVICE_ID, Duration.ofMillis(-500));
+                final var olderEvent = receivedEvent(DEVICE_ID, Duration.ofSeconds(-2));
                 support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
                 clock.advance(Duration.ofSeconds(10));
                 given(deviceEventRepository.findByCreatedAtGreaterThanAndDeviceIdIn(any(), anyCollection()))

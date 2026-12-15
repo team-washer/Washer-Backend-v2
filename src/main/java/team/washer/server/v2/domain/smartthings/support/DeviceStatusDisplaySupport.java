@@ -88,7 +88,10 @@ public class DeviceStatusDisplaySupport {
      */
     static final SmartThingsDeviceStatusResDto POWERED_OFF_STATUS = poweredOffStatus();
 
-    /** event 조회 범위 여유. 저장 시각 정밀도 차이로 경계의 event를 놓치지 않도록 조금 더 넓게 읽는다. */
+    /**
+     * event 저장 시각 비교 여유. 저장 시각은 DB 정밀도로 잘리고 인스턴스마다 시계가 조금씩 다르므로, 조회 시작 직후에 저장된
+     * event가 조회 시작 전 시각으로 보일 수 있다. 조회 범위와 캐시 무효화 판단에 같은 여유를 둬 그런 event를 놓치지 않는다.
+     */
     private static final Duration EVENT_LOOKUP_MARGIN = Duration.ofSeconds(1);
 
     private final DeviceStatusQuerySupport deviceStatusQuerySupport;
@@ -357,8 +360,8 @@ public class DeviceStatusDisplaySupport {
     private record CachedStatus(CompletableFuture<SmartThingsDeviceStatusResDto> future, Instant loadedAt) {
 
         private boolean reusableAt(final Instant now, final Duration ttl, final Instant lastEventReceivedAt) {
-            if (lastEventReceivedAt != null && !lastEventReceivedAt.isBefore(loadedAt)) {
-                // 조회를 시작한 뒤에 저장된 event가 있으면 상태가 바뀌었을 수 있다
+            if (lastEventReceivedAt != null && !lastEventReceivedAt.isBefore(loadedAt.minus(EVENT_LOOKUP_MARGIN))) {
+                // 조회를 시작한 뒤에 저장됐을 수 있는 event가 있으면 상태가 바뀌었을 수 있다
                 return false;
             }
             if (!future.isDone()) {
