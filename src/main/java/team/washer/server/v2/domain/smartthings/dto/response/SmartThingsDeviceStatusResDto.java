@@ -1,6 +1,7 @@
 package team.washer.server.v2.domain.smartthings.dto.response;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -18,8 +19,10 @@ public record SmartThingsDeviceStatusResDto(
     private static final String DRYER_FINISHED_JOB_STATE = "finished";
     private static final String IDLE_JOB_STATE = "none";
     private static final String SWITCH_OFF = "off";
-    private static final List<String> WASHER_ACTIVE_JOB_STATES = List.of("wash", "rinse", "spin");
-    private static final List<String> DRYER_ACTIVE_JOB_STATES = List.of("drying", "cooling");
+    /** AI 코스에서 진행 단계 앞에 붙는 접두어. 실기기는 aIRinse·aISpin·aIDrying처럼 보고한다 */
+    private static final String AI_COURSE_PREFIX = "ai";
+    private static final List<String> WASHER_ACTIVE_JOB_STATES = List.of("weightsensing", "wash", "rinse", "spin");
+    private static final List<String> DRYER_ACTIVE_JOB_STATES = List.of("weightsensing", "drying", "cooling");
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record ComponentStatus(@JsonProperty("washerOperatingState") WasherOperatingState washerOperatingState,
@@ -30,8 +33,8 @@ public record SmartThingsDeviceStatusResDto(
 
     /**
      * washerOperatingState capability 내부 속성. machineState: "run" | "pause" | "stop"
-     * washerJobState: "wash" | "rinse" | "spin" | "finish" | "none" | ...
-     * completionTime: ISO 8601 문자열
+     * washerJobState: "weightSensing" | "wash" | "rinse" | "spin" | "aIRinse" |
+     * "aISpin" | "finish" | "none" | ... completionTime: ISO 8601 문자열
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record WasherOperatingState(@JsonProperty("machineState") AttributeState machineState,
@@ -41,8 +44,8 @@ public record SmartThingsDeviceStatusResDto(
 
     /**
      * dryerOperatingState capability 내부 속성. machineState: "run" | "pause" | "stop"
-     * dryerJobState: "drying" | "cooling" | "finished" | "none" | ...
-     * completionTime: ISO 8601 문자열
+     * dryerJobState: "weightSensing" | "drying" | "aIDrying" | "cooling" |
+     * "finished" | "none" | ... completionTime: ISO 8601 문자열
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record DryerOperatingState(@JsonProperty("machineState") AttributeState machineState,
@@ -107,7 +110,9 @@ public record SmartThingsDeviceStatusResDto(
         return ms != null ? ms.timestamp() : null;
     }
 
-    /** washerJobState 값 반환: "wash" | "rinse" | "spin" | "finish" | ... */
+    /**
+     * washerJobState 값 반환: "wash" | "rinse" | "spin" | "aISpin" | "finish" | ...
+     */
     public String getWasherJobState() {
         var main = getMainComponent();
         if (main == null || main.washerOperatingState() == null) {
@@ -127,7 +132,7 @@ public record SmartThingsDeviceStatusResDto(
         return js != null ? js.timestamp() : null;
     }
 
-    /** dryerJobState 값 반환: "drying" | "cooling" | "finished" | ... */
+    /** dryerJobState 값 반환: "drying" | "aIDrying" | "cooling" | "finished" | ... */
     public String getDryerJobState() {
         var main = getMainComponent();
         if (main == null || main.dryerOperatingState() == null) {
@@ -224,15 +229,30 @@ public record SmartThingsDeviceStatusResDto(
     }
 
     /**
-     * jobState가 사이클 진행 중을 뜻하는 값인지 여부 반환. 세탁기는 wash/rinse/spin, 건조기는 drying/cooling을
-     * 진행 신호로 본다.
+     * jobState가 사이클 진행 중을 뜻하는 값인지 여부 반환. 세탁기는 weightSensing/wash/rinse/spin, 건조기는
+     * weightSensing/drying/cooling을 진행 신호로 본다. weightSensing(무게 감지)은 사이클 시작 직후 단계다.
+     *
+     * <p>
+     * AI 코스는 같은 단계를 aIRinse·aISpin·aIDrying처럼 접두어를 붙여 보고하므로, 대소문자를 구분하지 않고
+     * {@code ai} 접두어를 뗀 값도 함께 비교한다. 접두어를 뗀 값이 진행 단계가 아니면(예: airWash) 기존처럼 진행 중으로 보지
+     * 않는다. 완료(finish/finished)와 대기(none) 값은 접두어 없이 보고되므로 이 정규화의 영향을 받지 않는다.
+     * </p>
      */
     public boolean isJobStateActive(boolean isWasher) {
         var jobState = getJobState(isWasher);
         if (jobState == null || jobState.isBlank()) {
             return false;
         }
-        return (isWasher ? WASHER_ACTIVE_JOB_STATES : DRYER_ACTIVE_JOB_STATES).contains(jobState.toLowerCase());
+        var activeJobStates = isWasher ? WASHER_ACTIVE_JOB_STATES : DRYER_ACTIVE_JOB_STATES;
+        var normalized = jobState.toLowerCase(Locale.ROOT);
+        return activeJobStates.contains(normalized) || activeJobStates.contains(stripAiCoursePrefix(normalized));
+    }
+
+    /** 소문자로 바꾼 jobState에서 AI 코스 접두어를 뗀 값을 반환한다. 접두어가 없으면 그대로 반환한다. */
+    private static String stripAiCoursePrefix(String normalizedJobState) {
+        return normalizedJobState.startsWith(AI_COURSE_PREFIX)
+                ? normalizedJobState.substring(AI_COURSE_PREFIX.length())
+                : normalizedJobState;
     }
 
     /** 기기 전원이 꺼진 상태(switch=off)인지 여부 반환 */
