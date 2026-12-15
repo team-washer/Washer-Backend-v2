@@ -310,6 +310,93 @@ class IdleShutdownTargetSelectorTest {
         }
     }
 
+    @Nested
+    @DisplayName("findKnownOffDeviceIds 메서드는")
+    class Describe_findKnownOffDeviceIds {
+
+        @Test
+        @DisplayName("webhook 수신이 꺼져 있으면 event를 조회하지 않고 빈 집합을 반환한다")
+        void it_returns_empty_when_webhook_disabled() {
+            // Given
+            final var selector = selector(false);
+            observe(selector, "device-off", "off");
+
+            // When
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
+
+            // Then
+            assertThat(knownOff).isEmpty();
+            then(deviceEventRepository).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("selectQueryTargets가 조회하지 않을 기기와 같은 기기를 반환한다")
+        void it_matches_select_query_targets_rule() {
+            // Given
+            final var selector = selector(true);
+            observe(selector, "device-on", "on");
+            observe(selector, "device-off", "off");
+            given(deviceEventRepository.findLatestSwitchEvents(anyCollection())).willReturn(List.of());
+            clock.advance(Duration.ofMinutes(1));
+
+            // When
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-on", "device-off", "device-unknown"));
+            final var targets = selector.selectQueryTargets(candidates).targets();
+
+            // Then
+            assertThat(knownOff).containsExactly("device-off");
+            assertThat(targets).doesNotContain(offMachine);
+        }
+
+        @Test
+        @DisplayName("직접 조회 이후 켜짐 event가 오면 꺼진 기기로 보지 않는다")
+        void it_excludes_device_with_newer_on_event() {
+            // Given
+            final var selector = selector(true);
+            observe(selector, "device-off", "off");
+            clock.advance(Duration.ofSeconds(30));
+            given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                    .willReturn(List.of(switchEvent("device-off", "on", now())));
+
+            // When
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
+
+            // Then
+            assertThat(knownOff).isEmpty();
+        }
+
+        @Test
+        @DisplayName("직접 조회 기록이 없으면 off event만으로는 꺼진 기기로 보지 않는다")
+        void it_requires_recent_direct_check() {
+            // Given
+            final var selector = selector(true);
+            given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                    .willReturn(List.of(switchEvent("device-off", "off", now().minusMinutes(5))));
+
+            // When
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
+
+            // Then
+            assertThat(knownOff).isEmpty();
+        }
+
+        @Test
+        @DisplayName("event 조회에 실패하면 빈 집합을 반환한다")
+        void it_returns_empty_when_lookup_fails() {
+            // Given
+            final var selector = selector(true);
+            observe(selector, "device-off", "off");
+            given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                    .willThrow(new IllegalStateException("db down"));
+
+            // When
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
+
+            // Then
+            assertThat(knownOff).isEmpty();
+        }
+    }
+
     private static final class MutableClock extends Clock {
 
         private Instant instant;
