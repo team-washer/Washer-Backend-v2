@@ -31,7 +31,7 @@ import team.washer.server.v2.domain.reservation.entity.Reservation;
 import team.washer.server.v2.domain.reservation.repository.ReservationRepository;
 import team.washer.server.v2.domain.smartthings.dto.response.SmartThingsDeviceStatusResDto;
 import team.washer.server.v2.domain.smartthings.enums.MachineOperatingState;
-import team.washer.server.v2.domain.smartthings.support.DeviceStatusQuerySupport;
+import team.washer.server.v2.domain.smartthings.support.DeviceStatusDisplaySupport;
 import team.washer.server.v2.domain.user.repository.UserRepository;
 import team.washer.server.v2.global.util.DateTimeUtil;
 
@@ -45,7 +45,7 @@ public class QueryAllMachinesStatusServiceImpl implements QueryAllMachinesStatus
 
     private final MachineRepository machineRepository;
     private final ReservationRepository reservationRepository;
-    private final DeviceStatusQuerySupport deviceStatusQuerySupport;
+    private final DeviceStatusDisplaySupport deviceStatusDisplaySupport;
     private final UserRepository userRepository;
     private final PlatformTransactionManager transactionManager;
 
@@ -56,7 +56,8 @@ public class QueryAllMachinesStatusServiceImpl implements QueryAllMachinesStatus
         log.info("Querying all machines status");
 
         final var deviceIds = machineSnapshots.stream().map(MachineSnapshot::deviceId).toList();
-        final var deviceStatusMap = deviceStatusQuerySupport.queryAllDevicesStatus(deviceIds);
+        // 화면 표시용이므로 캐시 값을 써도 된다. 예약 생성은 ReservationDeviceStateVerifier가 실시간으로 다시 확인한다
+        final var deviceStatusMap = deviceStatusDisplaySupport.queryAllDevicesStatusForDisplay(deviceIds);
         final var currentStates = loadCurrentStates(machineSnapshots);
 
         final var results = machineSnapshots.stream().map(machine -> currentStates.get(machine.id()))

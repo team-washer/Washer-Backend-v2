@@ -29,6 +29,14 @@ public interface SmartThingsDeviceEventRepository extends JpaRepository<SmartThi
             """)
     List<SmartThingsDeviceEvent> findLatestSwitchEvents(@Param("deviceIds") Collection<String> deviceIds);
 
+    /**
+     * 지정한 기기의 event 중 서버가 {@code since}보다 늦게 저장한 것을 조회한다. 표시용 상태 캐시가 자기 조회 이후에 받은
+     * event가 있는지 확인하는 데 쓴다. {@code since}를 최근 시각으로 주면 {@code created_at} 인덱스로 짧은
+     * 범위만 읽는다.
+     */
+    List<SmartThingsDeviceEvent> findByCreatedAtGreaterThanAndDeviceIdIn(LocalDateTime since,
+            Collection<String> deviceIds);
+
     @Modifying
     @Query("delete from SmartThingsDeviceEvent e where e.createdAt < :threshold")
     int deleteCreatedBefore(@Param("threshold") LocalDateTime threshold);
@@ -77,4 +85,44 @@ public interface SmartThingsDeviceEventRepository extends JpaRepository<SmartThi
      */
     List<SmartThingsDeviceEvent> findByDeviceIdAndEventTimeGreaterThanEqualOrderByEventTimeAscIdAsc(String deviceId,
             LocalDateTime since);
+
+    /**
+     * 한 기기의 main component에서 {@code cycleStart} 이후 받은 완료 event(세탁기
+     * {@code washerJobState=finish}, 건조기 {@code dryerJobState=finished}) 중 가장 늦은 것을
+     * 최대 {@code limit}건 조회한다.
+     *
+     * <p>
+     * 완료 신호 복원 전용이라 일반 attribute 병합과 달리 조회 범위 상한을 두지 않는다. inbox 보존 기간이 자연스러운 상한이다.
+     * {@code (device_id, capability, attribute, event_time)} 인덱스로 기기·attribute와 시각
+     * 범위를 좁히고, 값은 그 범위 안에서 거른다.
+     * </p>
+     */
+    @Query("""
+            select e from SmartThingsDeviceEvent e
+            where e.deviceId = :deviceId and e.componentId = 'main' and e.eventTime >= :cycleStart
+              and ((e.capability = 'washerOperatingState' and e.attribute = 'washerJobState' and e.value = 'finish')
+                or (e.capability = 'dryerOperatingState' and e.attribute = 'dryerJobState' and e.value = 'finished'))
+            order by e.eventTime desc, e.id desc
+            """)
+    List<SmartThingsDeviceEvent> findLatestCompletionEvents(@Param("deviceId") String deviceId,
+            @Param("cycleStart") LocalDateTime cycleStart,
+            Limit limit);
+
+    /**
+     * 한 기기의 main component에서 지정한 attribute의 event를 {@code [from, until)} 범위로 발생
+     * 순서대로 조회한다. {@code (device_id, capability, attribute, event_time)} 인덱스로 조건과
+     * 정렬을 함께 처리한다.
+     */
+    @Query("""
+            select e from SmartThingsDeviceEvent e
+            where e.deviceId = :deviceId and e.componentId = 'main'
+              and e.capability = :capability and e.attribute = :attribute
+              and e.eventTime >= :from and e.eventTime < :until
+            order by e.eventTime asc, e.id asc
+            """)
+    List<SmartThingsDeviceEvent> findMainAttributeEventsBetween(@Param("deviceId") String deviceId,
+            @Param("capability") String capability,
+            @Param("attribute") String attribute,
+            @Param("from") LocalDateTime from,
+            @Param("until") LocalDateTime until);
 }
