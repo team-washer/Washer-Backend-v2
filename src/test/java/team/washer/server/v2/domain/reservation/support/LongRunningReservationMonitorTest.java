@@ -28,7 +28,14 @@ class LongRunningReservationMonitorTest {
     }
 
     private RunningTarget buildLongRunning(Long reservationId) {
-        return new RunningTarget(reservationId, "device-1", "W-2F-L1", NOW.minusHours(3), NOW.minusHours(1), true);
+        return new RunningTarget(reservationId,
+                "device-1",
+                "W-2F-L1",
+                NOW.minusHours(3),
+                NOW.minusHours(1),
+                true,
+                false,
+                false);
     }
 
     @SuppressWarnings("unchecked")

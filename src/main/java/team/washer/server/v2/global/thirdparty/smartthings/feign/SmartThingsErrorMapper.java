@@ -31,6 +31,7 @@ public final class SmartThingsErrorMapper {
             final var status = apiException.getStatus();
             return switch (status) {
                 case 401 -> ErrorCode.SMARTTHINGS_TOKEN_INVALID;
+                case 402 -> ErrorCode.SMARTTHINGS_QUOTA_EXCEEDED;
                 case 403 -> ErrorCode.SMARTTHINGS_PERMISSION_DENIED;
                 case 429 -> ErrorCode.SMARTTHINGS_RATE_LIMITED;
                 case 408 -> fallback;
@@ -44,7 +45,7 @@ public final class SmartThingsErrorMapper {
         if (isSmartThingsError(exception.getErrorCode())) {
             return switch (exception.getErrorCode()) {
                 case SMARTTHINGS_TOKEN_UNAVAILABLE, SMARTTHINGS_TOKEN_INVALID, SMARTTHINGS_PERMISSION_DENIED,
-                        SMARTTHINGS_RATE_LIMITED, SMARTTHINGS_RESPONSE_INVALID ->
+                        SMARTTHINGS_RATE_LIMITED, SMARTTHINGS_QUOTA_EXCEEDED, SMARTTHINGS_RESPONSE_INVALID ->
                     true;
                 default -> false;
             };
@@ -55,8 +56,8 @@ public final class SmartThingsErrorMapper {
     private static boolean isSmartThingsError(final ErrorCode errorCode) {
         return switch (errorCode) {
             case SMARTTHINGS_TOKEN_UNAVAILABLE, SMARTTHINGS_TOKEN_INVALID, SMARTTHINGS_PERMISSION_DENIED,
-                    SMARTTHINGS_RATE_LIMITED, SMARTTHINGS_STATUS_UNAVAILABLE, SMARTTHINGS_COMMAND_UNAVAILABLE,
-                    SMARTTHINGS_RESPONSE_INVALID ->
+                    SMARTTHINGS_RATE_LIMITED, SMARTTHINGS_QUOTA_EXCEEDED, SMARTTHINGS_STATUS_UNAVAILABLE,
+                    SMARTTHINGS_COMMAND_UNAVAILABLE, SMARTTHINGS_RESPONSE_INVALID ->
                 true;
             default -> false;
         };

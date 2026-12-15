@@ -11,7 +11,7 @@ import team.washer.server.v2.domain.smartthings.dto.response.SmartThingsDeviceSt
 import team.washer.server.v2.domain.smartthings.dto.response.SmartThingsSubscriptionListResDto;
 import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsFeignConfig;
 
-@FeignClient(name = "smartthings-api", url = "${third-party.smartthings.api-url}", configuration = SmartThingsFeignConfig.class)
+@FeignClient(name = SmartThingsFeignConfig.API_CLIENT_NAME, url = "${third-party.smartthings.api-url}", configuration = SmartThingsFeignConfig.class)
 public interface SmartThingsFeignClient {
 
     @GetMapping(value = "/v1/devices", produces = MediaType.APPLICATION_JSON_VALUE)

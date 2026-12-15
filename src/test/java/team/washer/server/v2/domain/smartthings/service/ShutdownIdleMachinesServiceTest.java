@@ -2,6 +2,7 @@ package team.washer.server.v2.domain.smartthings.service;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.*;
 import static org.mockito.Mockito.lenient;
@@ -11,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -34,6 +36,7 @@ import team.washer.server.v2.domain.smartthings.service.impl.ShutdownIdleMachine
 import team.washer.server.v2.domain.smartthings.support.DeviceShutdownSupport;
 import team.washer.server.v2.domain.smartthings.support.DeviceShutdownSupport.ShutdownResult;
 import team.washer.server.v2.domain.smartthings.support.DeviceStatusQuerySupport;
+import team.washer.server.v2.domain.smartthings.support.IdleShutdownTargetSelector;
 import team.washer.server.v2.domain.smartthings.support.MachineShutdownClaimSupport;
 import team.washer.server.v2.global.common.error.code.ErrorCode;
 import team.washer.server.v2.global.common.error.exception.ErrorCodeException;
@@ -60,6 +63,18 @@ class ShutdownIdleMachinesServiceTest {
 
     @Mock
     private MachineShutdownClaimSupport machineShutdownClaimSupport;
+
+    @Mock
+    private IdleShutdownTargetSelector idleShutdownTargetSelector;
+
+    private static final LocalDateTime SELECTED_AT = LocalDateTime.of(2026, 12, 14, 21, 0);
+
+    @BeforeEach
+    void setUpTargetSelector() {
+        // 선별 기준은 IdleShutdownTargetSelectorTest에서 검증하고, 여기서는 후보 전체를 조회 대상으로 둔다
+        lenient().when(idleShutdownTargetSelector.selectQueryTargets(anyList())).thenAnswer(
+                invocation -> new IdleShutdownTargetSelector.Selection(invocation.getArgument(0), SELECTED_AT));
+    }
 
     private static final SmartThingsDeviceStatusResDto EMPTY_STATUS = new SmartThingsDeviceStatusResDto(Map.of());
 
@@ -434,6 +449,76 @@ class ShutdownIdleMachinesServiceTest {
 
                 // Then
                 then(machineShutdownClaimSupport).should().release(any());
+            }
+        }
+
+        @Nested
+        @DisplayName("상태 조회 대상을 일부만 고를 때")
+        class Context_with_selected_query_targets {
+
+            @Test
+            @DisplayName("고른 기기만 조회하고 나머지는 전원 차단을 시도하지 않는다")
+            void it_queries_only_selected_targets() {
+                // Given
+                var onMachine = createMachine(1L, "W-2F-L1", "device-1");
+                var offMachine = createMachine(2L, "W-2F-L2", "device-2");
+                given(machineRepository.findAll()).willReturn(List.of(onMachine, offMachine));
+                given(reservationRepository.findCurrentlyActiveMachineIds()).willReturn(List.of());
+                given(idleShutdownTargetSelector.selectQueryTargets(List.of(onMachine, offMachine)))
+                        .willReturn(new IdleShutdownTargetSelector.Selection(List.of(onMachine), SELECTED_AT));
+                given(deviceStatusQuerySupport.queryAllDevicesStatus(List.of("device-1")))
+                        .willReturn(Map.of("device-1", EMPTY_STATUS));
+                given(machineShutdownClaimSupport.claimIdleMachine(1L))
+                        .willReturn(Optional.of(new MachineShutdownClaimSupport.ShutdownClaim(1L, "claim-token")));
+                given(deviceShutdownSupport.shutdown(eq(onMachine), any(), any()))
+                        .willReturn(ShutdownResult.POWERED_OFF);
+
+                // When
+                shutdownIdleMachinesService.execute();
+
+                // Then
+                then(deviceStatusQuerySupport).should().queryAllDevicesStatus(List.of("device-1"));
+                then(deviceShutdownSupport).should(never()).shutdown(eq(offMachine), any(), any());
+                // 명령이 접수됐다고 실제로 꺼진 것은 아니므로 off로 기록하지 않는다
+                then(idleShutdownTargetSelector).should(never()).recordObservedSwitch(eq("device-1"), eq("off"), any());
+            }
+
+            @Test
+            @DisplayName("고른 기기가 없으면 SmartThings를 조회하지 않는다")
+            void it_skips_query_when_no_target_selected() {
+                // Given
+                var machine = createMachine(1L, "W-2F-L1", "device-1");
+                given(machineRepository.findAll()).willReturn(List.of(machine));
+                given(reservationRepository.findCurrentlyActiveMachineIds()).willReturn(List.of());
+                given(idleShutdownTargetSelector.selectQueryTargets(List.of(machine)))
+                        .willReturn(new IdleShutdownTargetSelector.Selection(List.of(), SELECTED_AT));
+
+                // When
+                shutdownIdleMachinesService.execute();
+
+                // Then
+                then(deviceStatusQuerySupport).shouldHaveNoInteractions();
+                then(deviceShutdownSupport).shouldHaveNoInteractions();
+            }
+
+            @Test
+            @DisplayName("조회한 기기의 switch 값을 조회 직전 시각으로 기록한다")
+            void it_records_observed_switch() {
+                // Given
+                var machine = createMachine(1L, "W-2F-L1", "device-1");
+                var onStatus = mock(SmartThingsDeviceStatusResDto.class);
+                given(onStatus.getSwitchStatus()).willReturn("on");
+                given(machineRepository.findAll()).willReturn(List.of(machine));
+                given(reservationRepository.findCurrentlyActiveMachineIds()).willReturn(List.of());
+                given(deviceStatusQuerySupport.queryAllDevicesStatus(List.of("device-1")))
+                        .willReturn(Map.of("device-1", onStatus));
+                given(machineShutdownClaimSupport.claimIdleMachine(1L)).willReturn(Optional.empty());
+
+                // When
+                shutdownIdleMachinesService.execute();
+
+                // Then
+                then(idleShutdownTargetSelector).should().recordObservedSwitch("device-1", "on", SELECTED_AT);
             }
         }
     }

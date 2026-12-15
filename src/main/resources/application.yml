@@ -59,6 +59,9 @@ third-party:
       app-id: ${SMARTTHINGS_WEBHOOK_APP_ID:}
       key-url: ${SMARTTHINGS_WEBHOOK_KEY_URL:https://key.smartthings.com}
       event-retention-days: ${SMARTTHINGS_WEBHOOK_EVENT_RETENTION_DAYS:7}
+    lifecycle:
+      event-driven-enabled: ${SMARTTHINGS_LIFECYCLE_EVENT_DRIVEN_ENABLED:false}
+      reconciliation-interval-seconds: ${SMARTTHINGS_LIFECYCLE_RECONCILIATION_INTERVAL_SECONDS:300}
   datagsm:
     client-secret: ${THIRD_PARTY_DATAGSM_CLIENT_SECRET:your-client-secret}
     client-id: ${THIRD_PARTY_DATAGSM_CLIENT_ID:your-client-id}
