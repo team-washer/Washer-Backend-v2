@@ -37,7 +37,7 @@ import team.washer.server.v2.domain.reservation.enums.ReservationStatus;
 import team.washer.server.v2.domain.reservation.repository.ReservationRepository;
 import team.washer.server.v2.domain.smartthings.dto.response.SmartThingsDeviceStatusResDto;
 import team.washer.server.v2.domain.smartthings.enums.MachineOperatingState;
-import team.washer.server.v2.domain.smartthings.support.DeviceStatusQuerySupport;
+import team.washer.server.v2.domain.smartthings.support.DeviceStatusDisplaySupport;
 import team.washer.server.v2.domain.user.entity.User;
 import team.washer.server.v2.domain.user.repository.UserRepository;
 
@@ -54,7 +54,7 @@ class QueryAllMachinesStatusServiceTest {
     private ReservationRepository reservationRepository;
 
     @Mock
-    private DeviceStatusQuerySupport deviceStatusQuerySupport;
+    private DeviceStatusDisplaySupport deviceStatusDisplaySupport;
 
     @Mock
     private UserRepository userRepository;
@@ -112,7 +112,7 @@ class QueryAllMachinesStatusServiceTest {
             var componentStatus = new SmartThingsDeviceStatusResDto.ComponentStatus(washerOpState, null, null, null);
             var deviceStatus = new SmartThingsDeviceStatusResDto(Map.of("main", componentStatus));
 
-            when(deviceStatusQuerySupport.queryAllDevicesStatus(List.of("device-1", "device-2")))
+            when(deviceStatusDisplaySupport.queryAllDevicesStatusForDisplay(List.of("device-1", "device-2")))
                     .thenReturn(Map.of("device-1", deviceStatus, "device-2", deviceStatus));
 
             when(reservationRepository.findCurrentlyActiveReservationByMachineId(any())).thenReturn(Optional.empty());
@@ -140,7 +140,7 @@ class QueryAllMachinesStatusServiceTest {
 
             when(machineRepository.findAll()).thenReturn(List.of(machine1));
             when(machineRepository.findAllById(any())).thenReturn(List.of(machine1));
-            when(deviceStatusQuerySupport.queryAllDevicesStatus(any())).thenReturn(Map.of());
+            when(deviceStatusDisplaySupport.queryAllDevicesStatusForDisplay(any())).thenReturn(Map.of());
             when(reservationRepository.findCurrentlyActiveReservationByMachineId(any())).thenReturn(Optional.empty());
 
             // When
@@ -176,17 +176,17 @@ class QueryAllMachinesStatusServiceTest {
             ReflectionTestUtils.setField(machine, "id", 1L);
             when(machineRepository.findAll(any(Sort.class))).thenReturn(List.of(machine));
             when(machineRepository.findAllById(any())).thenReturn(List.of(machine));
-            when(deviceStatusQuerySupport.queryAllDevicesStatus(List.of("device-1"))).thenReturn(Map.of());
+            when(deviceStatusDisplaySupport.queryAllDevicesStatusForDisplay(List.of("device-1"))).thenReturn(Map.of());
             when(reservationRepository.findCurrentlyActiveReservationByMachineId(1L)).thenReturn(Optional.empty());
 
             // When
             queryAllMachinesStatusService.execute(USER_ID, true);
 
             // Then
-            var inOrder = inOrder(transactionManager, deviceStatusQuerySupport);
+            var inOrder = inOrder(transactionManager, deviceStatusDisplaySupport);
             inOrder.verify(transactionManager).getTransaction(argThat(TransactionDefinition::isReadOnly));
             inOrder.verify(transactionManager).commit(any(TransactionStatus.class));
-            inOrder.verify(deviceStatusQuerySupport).queryAllDevicesStatus(List.of("device-1"));
+            inOrder.verify(deviceStatusDisplaySupport).queryAllDevicesStatusForDisplay(List.of("device-1"));
             inOrder.verify(transactionManager).getTransaction(argThat(TransactionDefinition::isReadOnly));
             inOrder.verify(transactionManager).commit(any(TransactionStatus.class));
         }
@@ -206,7 +206,7 @@ class QueryAllMachinesStatusServiceTest {
             ReflectionTestUtils.setField(latestMachine, "id", 1L);
             when(machineRepository.findAll(any(Sort.class))).thenReturn(List.of(initialMachine));
             when(machineRepository.findAllById(List.of(1L))).thenReturn(List.of(latestMachine));
-            when(deviceStatusQuerySupport.queryAllDevicesStatus(List.of("device-1"))).thenReturn(Map.of());
+            when(deviceStatusDisplaySupport.queryAllDevicesStatusForDisplay(List.of("device-1"))).thenReturn(Map.of());
             when(reservationRepository.findCurrentlyActiveReservationByMachineId(1L)).thenReturn(Optional.empty());
 
             // When
@@ -240,7 +240,7 @@ class QueryAllMachinesStatusServiceTest {
                             null)));
             when(machineRepository.findAll(any(Sort.class))).thenReturn(List.of(initialMachine));
             when(machineRepository.findAllById(List.of(1L))).thenReturn(List.of(latestMachine));
-            when(deviceStatusQuerySupport.queryAllDevicesStatus(List.of("device-1")))
+            when(deviceStatusDisplaySupport.queryAllDevicesStatusForDisplay(List.of("device-1")))
                     .thenReturn(Map.of("device-1", deviceStatus));
             when(reservationRepository.findCurrentlyActiveReservationByMachineId(1L)).thenReturn(Optional.empty());
 
@@ -262,7 +262,7 @@ class QueryAllMachinesStatusServiceTest {
                     .availability(MachineAvailability.AVAILABLE).build();
             ReflectionTestUtils.setField(machine, "id", 1L);
             when(machineRepository.findAll(any(Sort.class))).thenReturn(List.of(machine));
-            when(deviceStatusQuerySupport.queryAllDevicesStatus(List.of("device-1")))
+            when(deviceStatusDisplaySupport.queryAllDevicesStatusForDisplay(List.of("device-1")))
                     .thenThrow(new IllegalStateException("external status unavailable"));
 
             // When & Then
@@ -301,7 +301,7 @@ class QueryAllMachinesStatusServiceTest {
 
             when(machineRepository.findAll(any(Sort.class))).thenReturn(List.of(machine));
             when(machineRepository.findAllById(any())).thenReturn(List.of(machine));
-            when(deviceStatusQuerySupport.queryAllDevicesStatus(List.of("device-1")))
+            when(deviceStatusDisplaySupport.queryAllDevicesStatusForDisplay(List.of("device-1")))
                     .thenReturn(Map.of("device-1", deviceStatus));
             when(reservationRepository.findCurrentlyActiveReservationByMachineId(any()))
                     .thenReturn(Optional.of(reservation));
@@ -341,7 +341,7 @@ class QueryAllMachinesStatusServiceTest {
 
             when(machineRepository.findAll(any(Sort.class))).thenReturn(List.of(machine));
             when(machineRepository.findAllById(any())).thenReturn(List.of(machine));
-            when(deviceStatusQuerySupport.queryAllDevicesStatus(List.of("device-1")))
+            when(deviceStatusDisplaySupport.queryAllDevicesStatusForDisplay(List.of("device-1")))
                     .thenReturn(Map.of("device-1", deviceStatus));
             when(reservationRepository.findCurrentlyActiveReservationByMachineId(any()))
                     .thenReturn(Optional.of(reservation));
@@ -408,7 +408,7 @@ class QueryAllMachinesStatusServiceTest {
             givenUserMocked();
             when(machineRepository.findAll(any(Sort.class))).thenReturn(List.of(machine));
             when(machineRepository.findAllById(any())).thenReturn(List.of(machine));
-            when(deviceStatusQuerySupport.queryAllDevicesStatus(any())).thenReturn(Map.of());
+            when(deviceStatusDisplaySupport.queryAllDevicesStatusForDisplay(any())).thenReturn(Map.of());
             when(reservationRepository.findCurrentlyActiveReservationByMachineId(any()))
                     .thenReturn(Optional.ofNullable(reservationOrNull));
         }
