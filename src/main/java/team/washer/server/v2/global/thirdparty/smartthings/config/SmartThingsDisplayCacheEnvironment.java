@@ -15,7 +15,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *            1~10초
  * @param eventInvalidatedTtlSeconds
  *            webhook 수신이 켜져 있을 때의 캐시 유지 시간(초). 그 사이에 받은 event는 다시 조회하지 않고 캐시 값에
- *            병합하므로, 이 값은 event 누락에 대비한 상한이다. 기본 60초, 허용 범위 1~300초
+ *            병합하므로, 이 값은 event 누락에 대비한 상한이다. 기본 60초, 허용 범위 1~3600초
  */
 @ConfigurationProperties(prefix = "third-party.smartthings.display-cache")
 public record SmartThingsDisplayCacheEnvironment(long ttlSeconds, long eventInvalidatedTtlSeconds) {
@@ -23,7 +23,7 @@ public record SmartThingsDisplayCacheEnvironment(long ttlSeconds, long eventInva
     public static final long DEFAULT_TTL_SECONDS = 3;
     public static final long MAX_TTL_SECONDS = 10;
     public static final long DEFAULT_EVENT_INVALIDATED_TTL_SECONDS = 60;
-    public static final long MAX_EVENT_INVALIDATED_TTL_SECONDS = 300;
+    public static final long MAX_EVENT_INVALIDATED_TTL_SECONDS = 3600;
 
     public SmartThingsDisplayCacheEnvironment {
         if (ttlSeconds <= 0) {
