@@ -14,8 +14,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *            webhook 수신이 꺼져 있거나 event를 확인할 수 없을 때의 캐시 유지 시간(초). 기본 3초, 허용 범위
  *            1~10초
  * @param eventInvalidatedTtlSeconds
- *            webhook 수신이 켜져 있을 때의 캐시 유지 시간(초). 더 최근 event를 받으면 이 시간 전이라도 다시
- *            조회한다. 기본 60초, 허용 범위 1~300초
+ *            webhook 수신이 켜져 있을 때의 캐시 유지 시간(초). 그 사이에 받은 event는 다시 조회하지 않고 캐시 값에
+ *            병합하므로, 이 값은 event 누락에 대비한 상한이다. 기본 60초, 허용 범위 1~300초
  */
 @ConfigurationProperties(prefix = "third-party.smartthings.display-cache")
 public record SmartThingsDisplayCacheEnvironment(long ttlSeconds, long eventInvalidatedTtlSeconds) {
