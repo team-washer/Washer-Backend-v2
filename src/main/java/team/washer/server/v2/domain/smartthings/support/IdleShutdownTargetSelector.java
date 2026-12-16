@@ -99,10 +99,10 @@ public class IdleShutdownTargetSelector {
 
     /**
      * 마지막으로 알려진 {@code switch} 값이 {@code off}라서 {@link #selectQueryTargets}가 조회하지
-     * 않을 기기 중, 그 {@code off} 값을 {@code maxAge} 안에 확인한 기기를 고른다. 규칙은
-     * {@link #selectQueryTargets}와 같다. 직접 조회 기록이 {@link #DIRECT_CHECK_INTERVAL} 안에
-     * 있고, 그 기록과 webhook event 중 더 최근 값이 {@code off}이며, 그 값의 시각이 {@code maxAge} 안인
-     * 기기만 포함한다.
+     * 않을 기기를 고른다. 규칙은 {@link #selectQueryTargets}와 같다. 직접 조회 기록이
+     * {@link #DIRECT_CHECK_INTERVAL} 안에 있고, 그 기록과 webhook event 중 더 최근 값이
+     * {@code off}인 기기를 포함한다. 그 {@code off} 값을 언제 확인했는지는 보지 않는다. 기기가 켜지면 {@code on}
+     * event가 오므로 그 뒤에 {@code on} event가 없으면 꺼져 있다고 본다.
      *
      * <p>
      * 직접 조회 기록은 유휴 기기 전원 차단 주기만 남긴다. 이 메서드는 기록을 바꾸지 않으므로 다른 경로에서 호출해도 전원 차단 대상 선택에
@@ -110,22 +110,20 @@ public class IdleShutdownTargetSelector {
      * </p>
      *
      * <p>
-     * 켜짐 event가 유실되면 {@code off} 값이 실제 상태와 달라도 직접 조회 전까지 바로잡히지 않는다. {@code maxAge}는
-     * 그렇게 틀린 값을 믿는 시간의 상한이다.
+     * 켜짐 event가 유실되면 {@code off} 값이 실제 상태와 달라도 직접 조회 전까지 바로잡히지 않는다. 직접 조회 기록이
+     * {@link #DIRECT_CHECK_INTERVAL}을 넘긴 기기는 포함하지 않으므로, 이 간격이 틀린 값을 믿는 시간의 상한이다. 활성
+     * 예약이 있어 전원 차단 주기가 직접 조회하지 않는 기기도 이 간격이 지나면 빠진다.
      * </p>
      *
      * @param deviceIds
      *            확인할 기기 ID
-     * @param maxAge
-     *            {@code off} 값을 믿을 최대 시간. 이보다 오래된 값만 있는 기기는 포함하지 않는다
      * @return 전원이 꺼져 있다고 볼 수 있는 기기 ID. webhook 수신이 꺼져 있거나 event 조회에 실패하면 빈 집합
      */
-    public Set<String> findKnownOffDeviceIds(final Collection<String> deviceIds, final Duration maxAge) {
-        if (deviceIds == null || deviceIds.isEmpty() || maxAge == null || !webhookEnvironment.enabled()) {
+    public Set<String> findKnownOffDeviceIds(final Collection<String> deviceIds) {
+        if (deviceIds == null || deviceIds.isEmpty() || !webhookEnvironment.enabled()) {
             return Set.of();
         }
         final var now = now();
-        final var trustedSince = now.minus(maxAge);
         final Map<String, KnownSwitch> latestEvents;
         try {
             latestEvents = findLatestSwitchEvents(deviceIds);
@@ -134,9 +132,7 @@ public class IdleShutdownTargetSelector {
                     e.getClass().getSimpleName());
             return Set.of();
         }
-        return deviceIds.stream()
-                .filter(deviceId -> deviceId != null && !needsQuery(deviceId, latestEvents, now)
-                        && latestKnownAt(deviceId, latestEvents).isAfter(trustedSince))
+        return deviceIds.stream().filter(deviceId -> deviceId != null && !needsQuery(deviceId, latestEvents, now))
                 .collect(Collectors.toUnmodifiableSet());
     }
 
@@ -171,16 +167,6 @@ public class IdleShutdownTargetSelector {
      */
     private LocalDateTime now() {
         return LocalDateTime.ofInstant(clock.instant(), ZoneId.systemDefault());
-    }
-
-    /** {@link #needsQuery}가 false인 기기에만 쓴다. 그런 기기는 직접 조회 기록이 반드시 있다. */
-    private LocalDateTime latestKnownAt(final String deviceId, final Map<String, KnownSwitch> latestEvents) {
-        final var observedAt = observedSwitches.get(deviceId).at();
-        final var fromEvent = latestEvents.get(deviceId);
-        if (fromEvent == null || fromEvent.at().isBefore(observedAt)) {
-            return observedAt;
-        }
-        return fromEvent.at();
     }
 
     private boolean needsQuery(final String deviceId,
