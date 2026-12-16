@@ -33,7 +33,6 @@ class IdleShutdownTargetSelectorTest {
 
     /** 선택기는 호출 시점의 서버 기본 시간대로 현재 시각을 구하므로 테스트도 같은 기준으로 시각을 만든다. */
     private static final ZoneId ZONE = ZoneId.systemDefault();
-    private static final Duration MAX_AGE = Duration.ofMinutes(5);
     private static final Instant START = Instant.parse("2026-12-14T12:00:00Z");
 
     private SmartThingsDeviceEventRepository deviceEventRepository;
@@ -339,7 +338,7 @@ class IdleShutdownTargetSelectorTest {
             observe(selector, "device-off", "off");
 
             // When
-            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"), MAX_AGE);
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
 
             // Then
             assertThat(knownOff).isEmpty();
@@ -357,8 +356,7 @@ class IdleShutdownTargetSelectorTest {
             clock.advance(Duration.ofMinutes(1));
 
             // When
-            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-on", "device-off", "device-unknown"),
-                    MAX_AGE);
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-on", "device-off", "device-unknown"));
             final var targets = selector.selectQueryTargets(candidates).targets();
 
             // Then
@@ -377,7 +375,7 @@ class IdleShutdownTargetSelectorTest {
                     .willReturn(List.of(switchEvent("device-off", "on", now())));
 
             // When
-            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"), MAX_AGE);
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
 
             // Then
             assertThat(knownOff).isEmpty();
@@ -392,45 +390,64 @@ class IdleShutdownTargetSelectorTest {
                     .willReturn(List.of(switchEvent("device-off", "off", now().minusMinutes(5))));
 
             // When
-            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"), MAX_AGE);
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
 
             // Then
             assertThat(knownOff).isEmpty();
         }
 
         @Test
-        @DisplayName("꺼짐 값을 확인한 지 maxAge가 지났으면 꺼진 기기로 보지 않는다")
-        void it_excludes_device_with_stale_off_value() {
+        @DisplayName("꺼짐 event 이후 켜짐 event가 없으면 꺼짐을 확인한 지 오래됐어도 꺼진 기기로 본다")
+        void it_includes_device_with_old_off_event_and_no_on_event() {
+            // Given
+            final var selector = selector(true);
+            observe(selector, "device-off", "on");
+            clock.advance(Duration.ofSeconds(30));
+            given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                    .willReturn(List.of(switchEvent("device-off", "off", now())));
+            clock.advance(Duration.ofMinutes(55));
+
+            // When
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
+
+            // Then
+            assertThat(knownOff).containsExactly("device-off");
+        }
+
+        @Test
+        @DisplayName("직접 조회한 꺼짐 값도 확인한 지 오래됐어도 꺼진 기기로 본다")
+        void it_includes_device_with_old_observed_off_value() {
             // Given
             final var selector = selector(true);
             observe(selector, "device-off", "off");
             given(deviceEventRepository.findLatestSwitchEvents(anyCollection())).willReturn(List.of());
-            clock.advance(MAX_AGE);
+            clock.advance(IdleShutdownTargetSelector.DIRECT_CHECK_INTERVAL.minusSeconds(1));
 
             // When
-            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"), MAX_AGE);
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
+
+            // Then
+            assertThat(knownOff).containsExactly("device-off");
+        }
+
+        @Test
+        @DisplayName("직접 조회한 지 DIRECT_CHECK_INTERVAL이 지났으면 꺼진 기기로 보지 않는다")
+        void it_excludes_device_past_direct_check_interval() {
+            // Given
+            final var selector = selector(true);
+            observe(selector, "device-off", "off");
+            clock.advance(Duration.ofMinutes(1));
+            given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
+                    .willReturn(List.of(switchEvent("device-off", "off", now())));
+            clock.advance(IdleShutdownTargetSelector.DIRECT_CHECK_INTERVAL);
+
+            // When
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
             final var targets = selector.selectQueryTargets(candidates).targets();
 
             // Then
             assertThat(knownOff).isEmpty();
-            assertThat(targets).doesNotContain(offMachine);
-        }
-
-        @Test
-        @DisplayName("직접 조회가 오래됐어도 maxAge 안에 꺼짐 event가 있으면 꺼진 기기로 본다")
-        void it_includes_device_with_recent_off_event() {
-            // Given
-            final var selector = selector(true);
-            observe(selector, "device-off", "off");
-            clock.advance(MAX_AGE.plusMinutes(1));
-            given(deviceEventRepository.findLatestSwitchEvents(anyCollection()))
-                    .willReturn(List.of(switchEvent("device-off", "off", now().minusSeconds(10))));
-
-            // When
-            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"), MAX_AGE);
-
-            // Then
-            assertThat(knownOff).containsExactly("device-off");
+            assertThat(targets).contains(offMachine);
         }
 
         @Test
@@ -443,7 +460,7 @@ class IdleShutdownTargetSelectorTest {
                     .willThrow(new IllegalStateException("db down"));
 
             // When
-            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"), MAX_AGE);
+            final var knownOff = selector.findKnownOffDeviceIds(List.of("device-off"));
 
             // Then
             assertThat(knownOff).isEmpty();
