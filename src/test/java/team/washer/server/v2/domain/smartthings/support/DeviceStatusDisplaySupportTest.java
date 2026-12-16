@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.mock;
@@ -68,7 +67,7 @@ class DeviceStatusDisplaySupportTest {
         deviceEventRepository = mock(SmartThingsDeviceEventRepository.class);
         quotaGuard = mock(SmartThingsQuotaGuard.class);
         clock = new MutableClock(START);
-        given(idleShutdownTargetSelector.findKnownOffDeviceIds(anyCollection(), any())).willReturn(Set.of());
+        given(idleShutdownTargetSelector.findKnownOffDeviceIds(anyCollection())).willReturn(Set.of());
         given(deviceEventRepository.findByCreatedAtGreaterThanAndDeviceIdIn(any(), anyCollection()))
                 .willReturn(List.of());
     }
@@ -289,9 +288,7 @@ class DeviceStatusDisplaySupportTest {
             void it_serves_known_off_device_without_call() {
                 // Given
                 final var support = support(true);
-                // event 무효화용 유지 시간 안에 확인한 꺼짐 값만 믿도록 그 시간을 넘긴다
-                given(idleShutdownTargetSelector.findKnownOffDeviceIds(anyCollection(), eq(EVENT_INVALIDATED_TTL)))
-                        .willReturn(Set.of(DEVICE_ID));
+                given(idleShutdownTargetSelector.findKnownOffDeviceIds(anyCollection())).willReturn(Set.of(DEVICE_ID));
 
                 // When
                 final var result = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
@@ -486,7 +483,7 @@ class DeviceStatusDisplaySupportTest {
                 given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID)).willReturn(status);
                 support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
                 given(quotaGuard.isPaused()).willReturn(true);
-                given(idleShutdownTargetSelector.findKnownOffDeviceIds(anyCollection(), any()))
+                given(idleShutdownTargetSelector.findKnownOffDeviceIds(anyCollection()))
                         .willReturn(Set.of("device-off"));
 
                 // When
