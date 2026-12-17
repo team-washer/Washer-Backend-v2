@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,7 +15,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,6 +34,7 @@ import team.washer.server.v2.global.common.error.exception.ErrorCodeException;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
 import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsDisplayCacheEnvironment;
 import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsWebhookEnvironment;
+import team.washer.server.v2.global.util.DateTimeUtil;
 
 /**
  * 기기 현황 화면에 표시할 SmartThings 상태를 조회한다.
@@ -56,12 +57,14 @@ import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsWeb
  * 언제 확인했는지와 관계없이 이렇게 처리한다. 켜짐 event가 유실되면 켜진 기기가 꺼짐으로 보일 수 있지만, 직접 조회 기록이
  * {@link IdleShutdownTargetSelector#DIRECT_CHECK_INTERVAL}을 넘긴 기기는 캐시 경로로 보내므로
  * 그 간격 안에서 바로잡힌다.</li>
- * <li>나머지 기기는 기기별 캐시를 쓴다. 진행 중인 조회는 유지 시간과 관계없이 함께 기다리고(single-flight), 완료된 값은
- * 유지 시간 안에서만 재사용한다. 실패한 조회는 캐시에 남기지 않으므로 다음 요청이 바로 다시 조회한다.</li>
- * <li>webhook 수신이 켜져 있으면 캐시 값의 조회 시작 이후에 서버가 저장한 event가 있는 기기는 유지 시간 전이라도 다시
- * 조회한다. 현황 응답에 쓰는 값(machineState, jobState, completionTime, switch)은 모두 구독 중인
- * attribute라서, event가 오지 않는 동안에는 캐시 값이 그대로 유효하다. 그래서 이때 유지 시간은 event 누락에 대비한
- * 상한으로만 쓰고 길게 둔다.</li>
+ * <li>나머지 기기는 기기별 캐시를 쓴다. 진행 중인 조회는 유지 시간·event와 관계없이 함께 기다리고(single-flight),
+ * 완료된 값은 유지 시간 안에서만 재사용한다. 실패한 조회는 캐시에 남기지 않으므로 다음 요청이 바로 다시 조회한다.</li>
+ * <li>webhook 수신이 켜져 있으면 캐시 값의 조회 시작 이후에 서버가 저장한 event를
+ * {@link DeviceStatusEventMerger}로 캐시 값에 병합해 응답하고 SmartThings를 다시 조회하지 않는다. 현황
+ * 응답에 쓰는 값(machineState, jobState, completionTime, switch)은 모두 구독 중인
+ * attribute라서 event만으로 최신 값을 알 수 있다. 그래서 이때 유지 시간은 event 누락에 대비한 상한으로만 쓰고 길게
+ * 둔다. 병합 결과가 attribute별 최신 event 값과 다르거나 병합 중 오류가 나면 병합 값을 믿을 수 없으므로 다시 조회한다.
+ * 진행 중인 조회를 함께 기다린 요청도 조회가 끝나면 그 사이에 저장된 event를 병합한다.</li>
  * <li>webhook 수신이 꺼져 있거나 event를 확인하지 못하면 짧은 유지 시간만 쓴다.</li>
  * </ol>
  *
@@ -96,9 +99,13 @@ public class DeviceStatusDisplaySupport {
      */
     private static final Duration EVENT_LOOKUP_MARGIN = Duration.ofSeconds(1);
 
+    private static final String MAIN_COMPONENT = "main";
+    private static final String COMPLETION_TIME_SUFFIX = ".completionTime";
+
     private final DeviceStatusQuerySupport deviceStatusQuerySupport;
     private final IdleShutdownTargetSelector idleShutdownTargetSelector;
     private final SmartThingsDeviceEventRepository deviceEventRepository;
+    private final DeviceStatusEventMerger eventMerger;
     private final SmartThingsWebhookEnvironment webhookEnvironment;
     private final SmartThingsQuotaGuard quotaGuard;
     private final Duration ttl;
@@ -110,16 +117,18 @@ public class DeviceStatusDisplaySupport {
     public DeviceStatusDisplaySupport(final DeviceStatusQuerySupport deviceStatusQuerySupport,
             final IdleShutdownTargetSelector idleShutdownTargetSelector,
             final SmartThingsDeviceEventRepository deviceEventRepository,
+            final DeviceStatusEventMerger eventMerger,
             final SmartThingsWebhookEnvironment webhookEnvironment,
             final SmartThingsQuotaGuard quotaGuard,
             final SmartThingsDisplayCacheEnvironment displayCacheEnvironment) {
-        this(deviceStatusQuerySupport, idleShutdownTargetSelector, deviceEventRepository, webhookEnvironment,
-                quotaGuard, displayCacheEnvironment, Clock.systemUTC());
+        this(deviceStatusQuerySupport, idleShutdownTargetSelector, deviceEventRepository, eventMerger,
+                webhookEnvironment, quotaGuard, displayCacheEnvironment, Clock.systemUTC());
     }
 
     DeviceStatusDisplaySupport(final DeviceStatusQuerySupport deviceStatusQuerySupport,
             final IdleShutdownTargetSelector idleShutdownTargetSelector,
             final SmartThingsDeviceEventRepository deviceEventRepository,
+            final DeviceStatusEventMerger eventMerger,
             final SmartThingsWebhookEnvironment webhookEnvironment,
             final SmartThingsQuotaGuard quotaGuard,
             final SmartThingsDisplayCacheEnvironment displayCacheEnvironment,
@@ -127,6 +136,7 @@ public class DeviceStatusDisplaySupport {
         this.deviceStatusQuerySupport = deviceStatusQuerySupport;
         this.idleShutdownTargetSelector = idleShutdownTargetSelector;
         this.deviceEventRepository = deviceEventRepository;
+        this.eventMerger = eventMerger;
         this.webhookEnvironment = webhookEnvironment;
         this.quotaGuard = quotaGuard;
         this.ttl = Duration.ofSeconds(displayCacheEnvironment.ttlSeconds());
@@ -161,6 +171,8 @@ public class DeviceStatusDisplaySupport {
 
         final var pending = new LinkedHashMap<String, CompletableFuture<SmartThingsDeviceStatusResDto>>();
         var loaded = 0;
+        var merged = 0;
+        var mergeFallback = 0;
         var pausedSkipped = 0;
         for (final var deviceId : queryIds) {
             final var lookup = lookup(deviceId, now, freshness, paused);
@@ -168,8 +180,15 @@ public class DeviceStatusDisplaySupport {
                 pausedSkipped++;
                 continue;
             }
-            if (lookup.loaded()) {
-                loaded++;
+            switch (lookup.source()) {
+                case LOADED -> loaded++;
+                case MERGED -> merged++;
+                case RELOADED_AFTER_MERGE_FAILURE -> {
+                    loaded++;
+                    mergeFallback++;
+                }
+                case REUSED -> {
+                }
             }
             pending.put(deviceId, lookup.future());
         }
@@ -187,11 +206,13 @@ public class DeviceStatusDisplaySupport {
         }
 
         log.info(
-                "display device status resolved requested={} assumedOff={} reused={} loaded={} pausedSkipped={} failed={} eventAware={}",
+                "display device status resolved requested={} assumedOff={} reused={} eventMerged={} loaded={} mergeFallback={} pausedSkipped={} failed={} eventAware={}",
                 targetIds.size(),
                 knownOffIds.size(),
-                pending.size() - loaded,
+                pending.size() - loaded - merged,
+                merged,
                 loaded,
+                mergeFallback,
                 pausedSkipped,
                 failed,
                 freshness.eventAware());
@@ -199,8 +220,8 @@ public class DeviceStatusDisplaySupport {
     }
 
     /**
-     * 이번 요청에서 쓸 캐시 유지 시간과 기기별 최근 event 저장 시각을 정한다. 재사용될 수 있는 캐시 값이 없으면 event를 조회하지
-     * 않는다.
+     * 이번 요청에서 쓸 캐시 유지 시간과 기기별로 병합할 수 있는 event를 정한다. 재사용될 수 있는 캐시 값이 없으면 event를 조회하지
+     * 않는다. 현황 응답에 쓰지 않는 attribute와 main 이외 component의 event는 응답을 바꾸지 않으므로 뺀다.
      */
     private Freshness resolveFreshness(final List<String> queryIds, final Instant now) {
         if (!webhookEnvironment.enabled() || queryIds.isEmpty()) {
@@ -214,15 +235,15 @@ public class DeviceStatusDisplaySupport {
         }
         try {
             final var since = toLocalDateTime(oldestLoadedAt.get().minus(EVENT_LOOKUP_MARGIN));
-            final var lastReceivedAt = new HashMap<String, Instant>();
+            final var eventsByDevice = new HashMap<String, List<SmartThingsDeviceEvent>>();
             for (final SmartThingsDeviceEvent event : deviceEventRepository
                     .findByCreatedAtGreaterThanAndDeviceIdIn(since, queryIds)) {
-                if (event.getCreatedAt() == null) {
+                if (event.getCreatedAt() == null || !isDisplayedAttribute(event)) {
                     continue;
                 }
-                lastReceivedAt.merge(event.getDeviceId(), toInstant(event.getCreatedAt()), this::later);
+                eventsByDevice.computeIfAbsent(event.getDeviceId(), deviceId -> new ArrayList<>()).add(event);
             }
-            return new Freshness(eventInvalidatedTtl, lastReceivedAt, true);
+            return new Freshness(eventInvalidatedTtl, eventsByDevice, true);
         } catch (Exception e) {
             log.warn("display status event lookup failed, falling back to short ttl errorType={}",
                     e.getClass().getSimpleName());
@@ -234,35 +255,131 @@ public class DeviceStatusDisplaySupport {
      * 재사용할 수 있는 캐시 값을 고르거나 새 조회를 만든다. 맵 갱신은 {@code compute}로 원자적으로 하고, 외부 호출은 맵 잠금을
      * 오래 잡지 않도록 {@code compute} 밖에서 시작한다.
      *
-     * @return 기다릴 조회와 이번에 새로 만들었는지 여부. 호출 중단 중이라 재사용할 값도 새 조회도 없으면 null
+     * <p>
+     * 진행 중인 조회는 event보다 먼저 확인해 그대로 함께 기다린다. event 직후 요청이 몰려도 외부 호출이 한 번만 나가게 하고, 그
+     * 사이에 저장된 event는 조회가 끝난 뒤 병합한다. 완료된 값은 조회 시작 이후 event를 병합해 응답하고, 병합 값을 믿을 수 없을
+     * 때만 다시 조회한다.
+     * </p>
+     *
+     * @return 기다릴 조회와 응답 출처. 호출 중단 중이라 재사용할 값도 새 조회도 없으면 null
      */
     private Lookup lookup(final String deviceId, final Instant now, final Freshness freshness, final boolean paused) {
-        final var lastEventReceivedAt = freshness.lastEventReceivedAt().get(deviceId);
-        final var selected = new AtomicReference<CachedStatus>();
-        final var created = new AtomicBoolean(false);
+        final var deviceEvents = freshness.events().getOrDefault(deviceId, List.of());
+        final var selected = new AtomicReference<Lookup>();
+        final var created = new AtomicReference<CachedStatus>();
         cache.compute(deviceId, (id, cached) -> {
-            if (cached != null && cached.reusableAt(now, freshness.ttl(), lastEventReceivedAt)) {
-                selected.set(cached);
+            if (cached != null && !cached.future().isDone()) {
+                selected.set(new Lookup(mergeOnCompletion(deviceId, cached, deviceEvents), Source.REUSED));
                 return cached;
+            }
+            var mergeFailed = false;
+            if (cached != null && cached.reusableAt(now, freshness.ttl())) {
+                final var events = cached.eventsSinceLoad(deviceEvents);
+                if (events.isEmpty()) {
+                    selected.set(new Lookup(cached.future(), Source.REUSED));
+                    return cached;
+                }
+                final var merged = merge(deviceId, cached.future().join(), events);
+                if (merged != null) {
+                    selected.set(new Lookup(CompletableFuture.completedFuture(merged), Source.MERGED));
+                    return cached;
+                }
+                mergeFailed = true;
             }
             if (paused) {
                 // 호출 중단 중에는 새 조회를 만들지 않는다. 기존 값은 중단이 끝난 뒤 판단하도록 그대로 둔다
                 return cached;
             }
             final var fresh = new CachedStatus(new CompletableFuture<>(), now);
-            selected.set(fresh);
-            created.set(true);
+            selected.set(new Lookup(mergeOnCompletion(deviceId, fresh, deviceEvents),
+                    mergeFailed ? Source.RELOADED_AFTER_MERGE_FAILURE : Source.LOADED));
+            created.set(fresh);
             return fresh;
         });
 
-        final var entry = selected.get();
-        if (entry == null) {
+        if (created.get() != null) {
+            load(deviceId, created.get());
+        }
+        return selected.get();
+    }
+
+    /**
+     * 진행 중인 조회가 끝나면 조회 시작 이후 event를 병합한다. 병합 값을 믿을 수 없으면 조회 결과를 그대로 쓰고, 다음 요청이 완료된
+     * 캐시 값으로 다시 판단해 재조회한다.
+     */
+    private CompletableFuture<SmartThingsDeviceStatusResDto> mergeOnCompletion(final String deviceId,
+            final CachedStatus entry,
+            final List<SmartThingsDeviceEvent> deviceEvents) {
+        final var events = entry.eventsSinceLoad(deviceEvents);
+        if (events.isEmpty()) {
+            return entry.future();
+        }
+        return entry.future().thenApply(status -> {
+            final var merged = merge(deviceId, status, events);
+            return merged == null ? status : merged;
+        });
+    }
+
+    /**
+     * 캐시 값에 event를 병합한다. 병합 결과가 attribute별 최신 event 값을 반영하지 못하면(캐시 값의 갱신 시각을 알 수
+     * 없거나 event 시각이 초 단위로 잘려 캐시 값보다 늦다고 판단하지 못한 경우 등) 응답이 event보다 뒤처질 수 있으므로 실패로
+     * 본다. 완료 신호 복원과 누락 후보 관측은 상태 판정용이라 쓰지 않는다.
+     *
+     * @return 병합한 상태. 병합할 수 없거나 결과를 믿을 수 없으면 null
+     */
+    private SmartThingsDeviceStatusResDto merge(final String deviceId,
+            final SmartThingsDeviceStatusResDto status,
+            final List<SmartThingsDeviceEvent> events) {
+        try {
+            final var now = LocalDateTime.ofInstant(clock.instant(), DateTimeUtil.KOREA_ZONE);
+            final var merged = eventMerger.merge(status, events, List.of(), null, now, now).status();
+            final var main = merged.components() == null ? null : merged.components().get(MAIN_COMPONENT);
+            if (main == null || !reflectsLatestEvents(main, events)) {
+                log.info("display status event merge rejected deviceId={} reason=unreflected_event events={}",
+                        deviceId,
+                        events.size());
+                return null;
+            }
+            return merged;
+        } catch (RuntimeException e) {
+            log.warn("display status event merge failed deviceId={} errorType={}",
+                    deviceId,
+                    e.getClass().getSimpleName());
             return null;
         }
-        if (created.get()) {
-            load(deviceId, entry);
+    }
+
+    /** attribute마다 가장 늦은 event 값이 병합 결과에 그대로 들어갔는지 확인한다. */
+    private boolean reflectsLatestEvents(final ComponentStatus main, final List<SmartThingsDeviceEvent> events) {
+        final var latest = new HashMap<String, SmartThingsDeviceEvent>();
+        for (final var event : events) {
+            latest.merge(DeviceStatusEventMerger.key(event.getCapability(), event.getAttribute()),
+                    event,
+                    (current, candidate) -> DeviceStatusEventMerger.EVENT_ORDER.compare(candidate, current) > 0
+                            ? candidate
+                            : current);
         }
-        return new Lookup(entry.future(), created.get());
+        return latest.entrySet().stream()
+                .allMatch(entry -> sameValue(entry.getKey(),
+                        DeviceStatusEventMerger.mergedAttributeValue(main, entry.getKey()),
+                        entry.getValue().getValue()));
+    }
+
+    /** 완료 예정 시각은 표기 형식이 달라도 같은 시각이면 같은 값으로 본다. */
+    private boolean sameValue(final String attributeKey, final String actual, final String expected) {
+        if (Objects.equals(actual, expected)) {
+            return true;
+        }
+        if (actual == null || expected == null || !attributeKey.endsWith(COMPLETION_TIME_SUFFIX)) {
+            return false;
+        }
+        final var actualTime = DateTimeUtil.parseAndConvertToKoreaTime(actual);
+        return actualTime != null && actualTime.equals(DateTimeUtil.parseAndConvertToKoreaTime(expected));
+    }
+
+    private boolean isDisplayedAttribute(final SmartThingsDeviceEvent event) {
+        return MAIN_COMPONENT.equals(event.getComponentId()) && DeviceStatusEventMerger.MERGED_ATTRIBUTES
+                .contains(DeviceStatusEventMerger.key(event.getCapability(), event.getAttribute()));
     }
 
     private void load(final String deviceId, final CachedStatus entry) {
@@ -308,16 +425,12 @@ public class DeviceStatusDisplaySupport {
         return error;
     }
 
-    private Instant later(final Instant left, final Instant right) {
-        return left.isAfter(right) ? left : right;
-    }
-
     /** 저장 시각은 JPA auditing이 서버 기본 시간대의 현재 시각으로 채우므로 호출 시점의 기본 시간대로 바꾼다. */
     private LocalDateTime toLocalDateTime(final Instant instant) {
         return LocalDateTime.ofInstant(instant, ZoneId.systemDefault());
     }
 
-    private Instant toInstant(final LocalDateTime dateTime) {
+    private static Instant toInstant(final LocalDateTime dateTime) {
         return dateTime.atZone(ZoneId.systemDefault()).toInstant();
     }
 
@@ -336,19 +449,31 @@ public class DeviceStatusDisplaySupport {
      *
      * @param ttl
      *            완료된 값을 재사용할 최대 시간
-     * @param lastEventReceivedAt
-     *            기기별로 서버가 마지막으로 저장한 event 시각
+     * @param events
+     *            기기별로 병합할 수 있는 event. 현황 응답에 쓰는 main component attribute만 담는다
      * @param eventAware
-     *            event로 캐시를 무효화하는지 여부
+     *            event를 캐시 값에 반영하는지 여부
      */
-    private record Freshness(Duration ttl, Map<String, Instant> lastEventReceivedAt, boolean eventAware) {
+    private record Freshness(Duration ttl, Map<String, List<SmartThingsDeviceEvent>> events, boolean eventAware) {
 
         private static Freshness timeOnly(final Duration ttl) {
             return new Freshness(ttl, Map.of(), false);
         }
     }
 
-    private record Lookup(CompletableFuture<SmartThingsDeviceStatusResDto> future, boolean loaded) {
+    private record Lookup(CompletableFuture<SmartThingsDeviceStatusResDto> future, Source source) {
+    }
+
+    /** 이번 요청에서 기기 상태를 어디서 얻었는지 */
+    private enum Source {
+        /** 캐시 값이나 진행 중인 조회를 그대로 썼다 */
+        REUSED,
+        /** 캐시 값에 event를 병합했다 */
+        MERGED,
+        /** 새로 조회했다 */
+        LOADED,
+        /** event를 병합할 수 없어 다시 조회했다 */
+        RELOADED_AFTER_MERGE_FAILURE
     }
 
     /**
@@ -361,15 +486,15 @@ public class DeviceStatusDisplaySupport {
      */
     private record CachedStatus(CompletableFuture<SmartThingsDeviceStatusResDto> future, Instant loadedAt) {
 
-        private boolean reusableAt(final Instant now, final Duration ttl, final Instant lastEventReceivedAt) {
-            if (lastEventReceivedAt != null && !lastEventReceivedAt.isBefore(loadedAt.minus(EVENT_LOOKUP_MARGIN))) {
-                // 조회를 시작한 뒤에 저장됐을 수 있는 event가 있으면 상태가 바뀌었을 수 있다
-                return false;
-            }
-            if (!future.isDone()) {
-                return true;
-            }
-            return !future.isCompletedExceptionally() && now.isBefore(loadedAt.plus(ttl));
+        /** 완료된 값을 유지 시간 안에서 재사용할 수 있는지 판단한다. 진행 중인 조회는 호출 측이 먼저 걸러 낸다. */
+        private boolean reusableAt(final Instant now, final Duration ttl) {
+            return future.isDone() && !future.isCompletedExceptionally() && now.isBefore(loadedAt.plus(ttl));
+        }
+
+        /** 조회를 시작한 뒤에 저장됐을 수 있는 event만 고른다. 저장 시각 정밀도와 인스턴스 간 시계 차이만큼 여유를 둔다. */
+        private List<SmartThingsDeviceEvent> eventsSinceLoad(final List<SmartThingsDeviceEvent> events) {
+            final var from = loadedAt.minus(EVENT_LOOKUP_MARGIN);
+            return events.stream().filter(event -> !toInstant(event.getCreatedAt()).isBefore(from)).toList();
         }
     }
 }

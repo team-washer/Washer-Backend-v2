@@ -3,11 +3,14 @@ package team.washer.server.v2.domain.smartthings.support;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 
 import java.time.Clock;
@@ -45,6 +48,7 @@ import team.washer.server.v2.global.common.error.exception.ErrorCodeException;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
 import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsDisplayCacheEnvironment;
 import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsWebhookEnvironment;
+import team.washer.server.v2.global.util.DateTimeUtil;
 
 @DisplayName("DeviceStatusDisplaySupport 클래스의")
 class DeviceStatusDisplaySupportTest {
@@ -57,6 +61,7 @@ class DeviceStatusDisplaySupportTest {
     private DeviceStatusQuerySupport deviceStatusQuerySupport;
     private IdleShutdownTargetSelector idleShutdownTargetSelector;
     private SmartThingsDeviceEventRepository deviceEventRepository;
+    private DeviceStatusEventMerger eventMerger;
     private SmartThingsQuotaGuard quotaGuard;
     private MutableClock clock;
 
@@ -65,6 +70,7 @@ class DeviceStatusDisplaySupportTest {
         deviceStatusQuerySupport = mock(DeviceStatusQuerySupport.class);
         idleShutdownTargetSelector = mock(IdleShutdownTargetSelector.class);
         deviceEventRepository = mock(SmartThingsDeviceEventRepository.class);
+        eventMerger = spy(new DeviceStatusEventMerger());
         quotaGuard = mock(SmartThingsQuotaGuard.class);
         clock = new MutableClock(START);
         given(idleShutdownTargetSelector.findKnownOffDeviceIds(anyCollection())).willReturn(Set.of());
@@ -79,6 +85,7 @@ class DeviceStatusDisplaySupportTest {
         return new DeviceStatusDisplaySupport(deviceStatusQuerySupport,
                 idleShutdownTargetSelector,
                 deviceEventRepository,
+                eventMerger,
                 webhookEnvironment,
                 quotaGuard,
                 displayCacheEnvironment,
@@ -96,14 +103,50 @@ class DeviceStatusDisplaySupportTest {
         return new SmartThingsDeviceStatusResDto(Map.of("main", component));
     }
 
-    /** 서버가 지금으로부터 {@code offset}만큼 지난 시각에 저장한 event를 만든다. 저장 시각은 서버 기본 시간대 기준이다. */
+    /**
+     * SmartThings가 {@link #START} 1분 전에 갱신했다고 알려 준 실행 중 상태. 실제 조회 응답처럼 attribute마다
+     * 갱신 시각이 있다.
+     */
+    private static SmartThingsDeviceStatusResDto timestampedRunningStatus(final String jobState) {
+        final var updatedAt = START.minusSeconds(60).toString();
+        final var washer = new WasherOperatingState(new AttributeState("run", updatedAt, null),
+                new AttributeState(jobState, updatedAt, null),
+                new AttributeState("2026-12-15T13:00:00Z", updatedAt, null));
+        final var component = new ComponentStatus(washer,
+                null,
+                new SwitchCapability(new AttributeState("on", updatedAt, null)),
+                null);
+        return new SmartThingsDeviceStatusResDto(Map.of("main", component));
+    }
+
+    /** 서버가 지금으로부터 {@code offset}만큼 지난 시각에 저장한 washerJobState=rinse event를 만든다. */
     private SmartThingsDeviceEvent receivedEvent(final String deviceId, final Duration offset) {
-        final var receivedAt = LocalDateTime.ofInstant(clock.instant().plus(offset), ZoneId.systemDefault());
-        final var event = SmartThingsDeviceEvent.builder().eventId(deviceId + "-" + offset).deviceId(deviceId)
-                .componentId("main").capability("washerOperatingState").attribute("washerJobState").value("rinse")
-                .eventTime(receivedAt).build();
+        return attributeEvent(deviceId, "main", "washerOperatingState", "washerJobState", "rinse", offset);
+    }
+
+    /**
+     * 서버가 지금으로부터 {@code offset}만큼 지난 시각에 저장한 event를 만든다. 저장 시각은 서버 기본 시간대, 발생 시각은
+     * 한국 시간대 기준이며 둘 다 같은 순간을 가리킨다.
+     */
+    private SmartThingsDeviceEvent attributeEvent(final String deviceId,
+            final String componentId,
+            final String capability,
+            final String attribute,
+            final String value,
+            final Duration offset) {
+        final var at = clock.instant().plus(offset);
+        final var receivedAt = LocalDateTime.ofInstant(at, ZoneId.systemDefault());
+        final var event = SmartThingsDeviceEvent.builder()
+                .eventId(deviceId + "-" + componentId + "-" + attribute + "-" + offset).deviceId(deviceId)
+                .componentId(componentId).capability(capability).attribute(attribute).value(value)
+                .eventTime(LocalDateTime.ofInstant(at, DateTimeUtil.KOREA_ZONE)).build();
         ReflectionTestUtils.setField(event, "createdAt", receivedAt);
         return event;
+    }
+
+    private void givenEvents(final SmartThingsDeviceEvent... events) {
+        given(deviceEventRepository.findByCreatedAtGreaterThanAndDeviceIdIn(any(), anyCollection()))
+                .willReturn(List.of(events));
     }
 
     @Nested
@@ -217,6 +260,49 @@ class DeviceStatusDisplaySupportTest {
                     // Then
                     assertThat(results).hasSize(callers)
                             .allSatisfy(result -> assertThat(result).containsEntry(DEVICE_ID, status));
+                    then(deviceStatusQuerySupport).should(times(1)).queryDeviceStatus(DEVICE_ID);
+                } finally {
+                    release.countDown();
+                    executor.shutdownNow();
+                }
+            }
+
+            @Test
+            @DisplayName("조회 중에 event가 저장돼도 진행 중인 조회를 함께 기다리고, 조회가 끝나면 event 값을 병합한다")
+            void it_reuses_in_flight_lookup_after_event() throws Exception {
+                // Given
+                final var support = support(true);
+                final var status = timestampedRunningStatus("wash");
+                final var entered = new CountDownLatch(1);
+                final var release = new CountDownLatch(1);
+                given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID)).willAnswer(invocation -> {
+                    entered.countDown();
+                    release.await(5, TimeUnit.SECONDS);
+                    return status;
+                });
+                final var executor = Executors.newFixedThreadPool(2);
+                final var firstThread = ConcurrentHashMap.<Thread>newKeySet();
+                final var secondThread = ConcurrentHashMap.<Thread>newKeySet();
+
+                try {
+                    // When
+                    final var first = CompletableFuture.supplyAsync(() -> {
+                        firstThread.add(Thread.currentThread());
+                        return support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    }, executor);
+                    assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                    // 조회를 시작한 직후에 저장된 event
+                    givenEvents(receivedEvent(DEVICE_ID, Duration.ofMillis(500)));
+                    final var second = CompletableFuture.supplyAsync(() -> {
+                        secondThread.add(Thread.currentThread());
+                        return support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    }, executor);
+                    awaitAllWaiting(secondThread, 1);
+                    release.countDown();
+
+                    // Then
+                    assertThat(first.join()).containsEntry(DEVICE_ID, status);
+                    assertThat(second.join().get(DEVICE_ID).getJobState(true)).isEqualTo("rinse");
                     then(deviceStatusQuerySupport).should(times(1)).queryDeviceStatus(DEVICE_ID);
                 } finally {
                     release.countDown();
@@ -339,48 +425,192 @@ class DeviceStatusDisplaySupportTest {
                 then(deviceStatusQuerySupport).should(times(2)).queryDeviceStatus(DEVICE_ID);
             }
 
-            @Test
-            @DisplayName("조회를 시작한 뒤에 저장된 event가 있으면 유지 시간 전이라도 다시 조회한다")
-            void it_reloads_when_newer_event_received() {
-                // Given
-                final var support = support(true);
-                final var before = runningStatus("wash");
-                final var after = runningStatus("rinse");
-                given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID)).willReturn(before, after);
-                support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
-                clock.advance(Duration.ofSeconds(10));
-                given(deviceEventRepository.findByCreatedAtGreaterThanAndDeviceIdIn(any(), anyCollection()))
-                        .willReturn(List.of(receivedEvent(DEVICE_ID, Duration.ofSeconds(-5))));
+            @Nested
+            @DisplayName("캐시 값의 조회를 시작한 뒤에 저장된 event가 있으면")
+            class Context_with_newer_event {
 
-                // When
-                final var result = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                @Test
+                @DisplayName("다시 조회하지 않고 event 값을 병합해 응답한다")
+                void it_merges_event_without_reload() {
+                    // Given
+                    final var support = support(true);
+                    given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID))
+                            .willReturn(timestampedRunningStatus("wash"));
+                    support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    clock.advance(Duration.ofSeconds(10));
+                    givenEvents(receivedEvent(DEVICE_ID, Duration.ofSeconds(-5)));
 
-                // Then
-                assertThat(result).containsEntry(DEVICE_ID, after);
-                then(deviceStatusQuerySupport).should(times(2)).queryDeviceStatus(DEVICE_ID);
-            }
+                    // When
+                    final var first = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    clock.advance(Duration.ofSeconds(10));
+                    final var second = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
 
-            @Test
-            @DisplayName("저장 시각이 잘려 조회 시작 직전으로 보이는 event가 있으면 다시 조회한다")
-            void it_reloads_when_truncated_event_received() {
-                // Given
-                final var support = support(true);
-                final var before = runningStatus("wash");
-                final var after = runningStatus("rinse");
-                given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID)).willReturn(before, after);
-                // 조회 시작 직후에 저장됐지만 DB 정밀도로 잘려 조회 시작보다 앞선 시각으로 읽힌 event
-                final var truncatedEvent = receivedEvent(DEVICE_ID, Duration.ofMillis(-500));
-                support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
-                clock.advance(Duration.ofSeconds(10));
-                given(deviceEventRepository.findByCreatedAtGreaterThanAndDeviceIdIn(any(), anyCollection()))
-                        .willReturn(List.of(truncatedEvent));
+                    // Then
+                    assertThat(first.get(DEVICE_ID).getJobState(true)).isEqualTo("rinse");
+                    assertThat(first.get(DEVICE_ID).getOperatingState(true)).isEqualTo(MachineOperatingState.RUN);
+                    assertThat(second.get(DEVICE_ID).getJobState(true)).isEqualTo("rinse");
+                    then(deviceStatusQuerySupport).should(times(1)).queryDeviceStatus(DEVICE_ID);
+                }
 
-                // When
-                final var result = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                @Test
+                @DisplayName("여러 attribute의 event를 각각 병합한다")
+                void it_merges_each_attribute() {
+                    // Given
+                    final var support = support(true);
+                    given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID))
+                            .willReturn(timestampedRunningStatus("rinse"));
+                    support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    clock.advance(Duration.ofSeconds(10));
+                    givenEvents(
+                            attributeEvent(DEVICE_ID,
+                                    "main",
+                                    "washerOperatingState",
+                                    "machineState",
+                                    "stop",
+                                    Duration.ofSeconds(-3)),
+                            attributeEvent(DEVICE_ID,
+                                    "main",
+                                    "washerOperatingState",
+                                    "washerJobState",
+                                    "finish",
+                                    Duration.ofSeconds(-3)),
+                            attributeEvent(DEVICE_ID,
+                                    "main",
+                                    "washerOperatingState",
+                                    "completionTime",
+                                    "2026-12-15T12:00:07.000Z",
+                                    Duration.ofSeconds(-3)),
+                            attributeEvent(DEVICE_ID, "main", "switch", "switch", "off", Duration.ofSeconds(-2)));
 
-                // Then
-                assertThat(result).containsEntry(DEVICE_ID, after);
-                then(deviceStatusQuerySupport).should(times(2)).queryDeviceStatus(DEVICE_ID);
+                    // When
+                    final var result = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID)).get(DEVICE_ID);
+
+                    // Then
+                    assertThat(result.getOperatingState(true)).isEqualTo(MachineOperatingState.STOP);
+                    assertThat(result.getJobState(true)).isEqualTo("finish");
+                    assertThat(result.getCompletionTime(true)).isEqualTo("2026-12-15T12:00:07.000Z");
+                    assertThat(result.getSwitchStatus()).isEqualTo("off");
+                    then(deviceStatusQuerySupport).should(times(1)).queryDeviceStatus(DEVICE_ID);
+                }
+
+                @Test
+                @DisplayName("저장 시각이 잘려 조회 시작 직전으로 보이는 event도 병합한다")
+                void it_merges_truncated_event() {
+                    // Given
+                    final var support = support(true);
+                    given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID))
+                            .willReturn(timestampedRunningStatus("wash"));
+                    // 조회 시작 직후에 저장됐지만 DB 정밀도로 잘려 조회 시작보다 앞선 시각으로 읽힌 event
+                    final var truncatedEvent = receivedEvent(DEVICE_ID, Duration.ofMillis(-500));
+                    support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    clock.advance(Duration.ofSeconds(10));
+                    givenEvents(truncatedEvent);
+
+                    // When
+                    final var result = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+
+                    // Then
+                    assertThat(result.get(DEVICE_ID).getJobState(true)).isEqualTo("rinse");
+                    then(deviceStatusQuerySupport).should(times(1)).queryDeviceStatus(DEVICE_ID);
+                }
+
+                @Test
+                @DisplayName("현황에 쓰지 않는 attribute나 main 이외 component의 event로는 캐시 값을 바꾸지 않는다")
+                void it_ignores_events_not_displayed() {
+                    // Given
+                    final var support = support(true);
+                    final var status = timestampedRunningStatus("wash");
+                    given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID)).willReturn(status);
+                    support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    clock.advance(Duration.ofSeconds(10));
+                    givenEvents(
+                            attributeEvent(DEVICE_ID,
+                                    "main",
+                                    "washerOperatingState",
+                                    "supportedMachineStates",
+                                    "[]",
+                                    Duration.ofSeconds(-5)),
+                            attributeEvent(DEVICE_ID,
+                                    "sub",
+                                    "washerOperatingState",
+                                    "washerJobState",
+                                    "rinse",
+                                    Duration.ofSeconds(-5)));
+
+                    // When
+                    final var result = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+
+                    // Then
+                    assertThat(result).containsEntry(DEVICE_ID, status);
+                    then(deviceStatusQuerySupport).should(times(1)).queryDeviceStatus(DEVICE_ID);
+                }
+
+                @Test
+                @DisplayName("유지 시간 상한이 지나면 병합할 event가 있어도 다시 조회한다")
+                void it_reloads_after_event_invalidated_ttl_even_with_events() {
+                    // Given
+                    final var support = support(true);
+                    final var after = timestampedRunningStatus("spin");
+                    given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID))
+                            .willReturn(timestampedRunningStatus("wash"), after);
+                    support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    clock.advance(Duration.ofSeconds(10));
+                    givenEvents(receivedEvent(DEVICE_ID, Duration.ofSeconds(-5)));
+                    support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    clock.advance(EVENT_INVALIDATED_TTL);
+
+                    // When
+                    final var result = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+
+                    // Then
+                    assertThat(result).containsEntry(DEVICE_ID, after);
+                    then(deviceStatusQuerySupport).should(times(2)).queryDeviceStatus(DEVICE_ID);
+                }
+
+                @Test
+                @DisplayName("캐시 값의 갱신 시각을 알 수 없어 event 값을 반영하지 못하면 다시 조회한다")
+                void it_reloads_when_event_is_not_reflected() {
+                    // Given
+                    final var support = support(true);
+                    final var before = runningStatus("wash");
+                    final var after = runningStatus("rinse");
+                    given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID)).willReturn(before, after);
+                    support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    clock.advance(Duration.ofSeconds(10));
+                    givenEvents(receivedEvent(DEVICE_ID, Duration.ofSeconds(-5)));
+
+                    // When
+                    final var result = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    clock.advance(Duration.ofSeconds(10));
+                    final var next = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+
+                    // Then
+                    assertThat(result).containsEntry(DEVICE_ID, after);
+                    assertThat(next).containsEntry(DEVICE_ID, after);
+                    then(deviceStatusQuerySupport).should(times(2)).queryDeviceStatus(DEVICE_ID);
+                }
+
+                @Test
+                @DisplayName("병합 중 오류가 나면 다시 조회한다")
+                void it_reloads_when_merge_fails() {
+                    // Given
+                    final var support = support(true);
+                    final var after = timestampedRunningStatus("rinse");
+                    given(deviceStatusQuerySupport.queryDeviceStatus(DEVICE_ID))
+                            .willReturn(timestampedRunningStatus("wash"), after);
+                    support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+                    clock.advance(Duration.ofSeconds(10));
+                    givenEvents(receivedEvent(DEVICE_ID, Duration.ofSeconds(-5)));
+                    willThrow(new IllegalStateException("merge failed")).given(eventMerger)
+                            .merge(any(), anyList(), anyList(), any(), any(), any());
+
+                    // When
+                    final var result = support.queryAllDevicesStatusForDisplay(List.of(DEVICE_ID));
+
+                    // Then
+                    assertThat(result).containsEntry(DEVICE_ID, after);
+                    then(deviceStatusQuerySupport).should(times(2)).queryDeviceStatus(DEVICE_ID);
+                }
             }
 
             @Test
