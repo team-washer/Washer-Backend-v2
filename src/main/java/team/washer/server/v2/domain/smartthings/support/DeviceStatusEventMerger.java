@@ -7,6 +7,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import org.springframework.stereotype.Component;
@@ -64,9 +65,22 @@ public class DeviceStatusEventMerger {
     private static final String IDLE_JOB_STATE = "none";
     private static final String MAIN_COMPONENT = "main";
 
-    private static final Comparator<SmartThingsDeviceEvent> EVENT_ORDER = Comparator
+    /** 같은 attribute의 event 사이에서 더 늦은 event를 고르는 순서. 병합과 병합 결과 검증에 같은 기준을 쓴다. */
+    static final Comparator<SmartThingsDeviceEvent> EVENT_ORDER = Comparator
             .comparing(SmartThingsDeviceEvent::getEventTime)
             .thenComparing(SmartThingsDeviceEvent::getId, Comparator.nullsFirst(Comparator.naturalOrder()));
+
+    /**
+     * 병합 대상 attribute({@code capability.attribute}). 이 밖의 attribute event는 병합하지
+     * 않는다.
+     */
+    static final Set<String> MERGED_ATTRIBUTES = Set.of(key(WASHER_CAPABILITY, MACHINE_STATE),
+            key(WASHER_CAPABILITY, WASHER_JOB_STATE),
+            key(WASHER_CAPABILITY, COMPLETION_TIME),
+            key(DRYER_CAPABILITY, MACHINE_STATE),
+            key(DRYER_CAPABILITY, DRYER_JOB_STATE),
+            key(DRYER_CAPABILITY, COMPLETION_TIME),
+            key(SWITCH_CAPABILITY, SWITCH));
 
     /** 조회 직전에 바뀌어 event가 아직 도착하지 않았을 수 있는 값은 누락 후보로 보지 않는다. */
     private static final Duration EVENT_GAP_GRACE = Duration.ofSeconds(60);
@@ -228,6 +242,32 @@ public class DeviceStatusEventMerger {
         return new AttributeState(finishedEvent.getValue(), toTimestamp(finishedEvent.getEventTime()), null);
     }
 
+    /**
+     * main component에서 병합 대상 attribute 하나의 값을 읽는다.
+     *
+     * @param main
+     *            main component 상태
+     * @param attributeKey
+     *            {@link #MERGED_ATTRIBUTES}에 속한 {@code capability.attribute}
+     * @return attribute 값. capability나 attribute가 없거나 병합 대상이 아니면 null
+     */
+    static String mergedAttributeValue(ComponentStatus main, String attributeKey) {
+        final var washer = main.washerOperatingState();
+        final var dryer = main.dryerOperatingState();
+        final var switchCapability = main.switchCapability();
+        final AttributeState state = switch (attributeKey) {
+            case WASHER_CAPABILITY + "." + MACHINE_STATE -> washer == null ? null : washer.machineState();
+            case WASHER_CAPABILITY + "." + WASHER_JOB_STATE -> washer == null ? null : washer.washerJobState();
+            case WASHER_CAPABILITY + "." + COMPLETION_TIME -> washer == null ? null : washer.completionTime();
+            case DRYER_CAPABILITY + "." + MACHINE_STATE -> dryer == null ? null : dryer.machineState();
+            case DRYER_CAPABILITY + "." + DRYER_JOB_STATE -> dryer == null ? null : dryer.dryerJobState();
+            case DRYER_CAPABILITY + "." + COMPLETION_TIME -> dryer == null ? null : dryer.completionTime();
+            case SWITCH_CAPABILITY + "." + SWITCH -> switchCapability == null ? null : switchCapability.switchState();
+            default -> null;
+        };
+        return state == null ? null : state.value();
+    }
+
     private Map<String, SmartThingsDeviceEvent> latestEventsByAttribute(List<SmartThingsDeviceEvent> events) {
         final var latest = new HashMap<String, SmartThingsDeviceEvent>();
         for (final var event : events) {
@@ -254,7 +294,7 @@ public class DeviceStatusEventMerger {
         return machineState != null && MachineOperatingState.from(machineState.value()).isOperating();
     }
 
-    private static String key(String capability, String attribute) {
+    static String key(String capability, String attribute) {
         return capability + "." + attribute;
     }
 
