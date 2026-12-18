@@ -31,6 +31,8 @@ import team.washer.server.v2.domain.smartthings.entity.SmartThingsDeviceEvent;
 import team.washer.server.v2.domain.smartthings.repository.SmartThingsDeviceEventRepository;
 import team.washer.server.v2.global.common.error.code.ErrorCode;
 import team.washer.server.v2.global.common.error.exception.ErrorCodeException;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallContext;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallSource;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
 import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsDisplayCacheEnvironment;
 import team.washer.server.v2.global.thirdparty.smartthings.config.SmartThingsWebhookEnvironment;
@@ -384,7 +386,9 @@ public class DeviceStatusDisplaySupport {
 
     private void load(final String deviceId, final CachedStatus entry) {
         try {
-            CompletableFuture.supplyAsync(() -> deviceStatusQuerySupport.queryDeviceStatus(deviceId))
+            CompletableFuture
+                    .supplyAsync(() -> SmartThingsCallContext.call(SmartThingsCallSource.DISPLAY,
+                            () -> deviceStatusQuerySupport.queryDeviceStatus(deviceId)))
                     .whenComplete((status, error) -> complete(deviceId, entry, status, error));
         } catch (RuntimeException e) {
             complete(deviceId, entry, null, e);

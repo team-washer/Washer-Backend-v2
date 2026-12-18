@@ -1,12 +1,17 @@
 package team.washer.server.v2.domain.smartthings.scheduler;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+
+import java.util.ArrayList;
+import java.util.Optional;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -18,6 +23,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import team.washer.server.v2.domain.reservation.service.CancelOverdueReservationService;
 import team.washer.server.v2.domain.smartthings.service.ShutdownIdleMachinesService;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallContext;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallSource;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsOperationTimePolicy;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
 
@@ -57,6 +64,30 @@ class IdleMachineShutdownSchedulerTest {
             // Then
             verify(cancelOverdueReservationService, times(1)).execute();
             verify(shutdownIdleMachinesService, never()).execute();
+        }
+    }
+
+    @Nested
+    @DisplayName("SmartThings 호출 출처")
+    class CallSourceTest {
+
+        @Test
+        @DisplayName("타임아웃 정리는 lifecycle, 전원 차단은 idle_shutdown 출처로 실행한다")
+        void shouldBindCallSourcePerTask() {
+            // Given
+            when(operationTimePolicy.isOperationAllowed()).thenReturn(true);
+            final var sources = new ArrayList<Optional<SmartThingsCallSource>>();
+            doAnswer(invocation -> sources.add(SmartThingsCallContext.current())).when(cancelOverdueReservationService)
+                    .execute();
+            doAnswer(invocation -> sources.add(SmartThingsCallContext.current())).when(shutdownIdleMachinesService)
+                    .execute();
+
+            // When
+            idleMachineShutdownScheduler.shutdownIdleMachines();
+
+            // Then
+            assertThat(sources).containsExactly(Optional.of(SmartThingsCallSource.LIFECYCLE),
+                    Optional.of(SmartThingsCallSource.IDLE_SHUTDOWN));
         }
     }
 

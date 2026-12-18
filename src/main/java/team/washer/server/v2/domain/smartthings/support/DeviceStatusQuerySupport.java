@@ -12,6 +12,7 @@ import lombok.extern.slf4j.Slf4j;
 import team.washer.server.v2.domain.smartthings.dto.response.SmartThingsDeviceStatusResDto;
 import team.washer.server.v2.global.common.error.code.ErrorCode;
 import team.washer.server.v2.global.common.error.exception.ErrorCodeException;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallContext;
 import team.washer.server.v2.global.thirdparty.smartthings.feign.SmartThingsErrorMapper;
 import team.washer.server.v2.global.thirdparty.smartthings.feign.SmartThingsFeignClient;
 
@@ -65,18 +66,23 @@ public class DeviceStatusQuerySupport {
 
         log.info("Querying status for {} devices in parallel", deviceIds.size());
 
-        var futures = deviceIds.stream().map(deviceId -> CompletableFuture.supplyAsync(() -> {
-            try {
-                var status = queryDeviceStatus(deviceId);
-                return Map.entry(deviceId, status);
-            } catch (Exception e) {
-                var errorCode = e instanceof ErrorCodeException errorCodeException
-                        ? errorCodeException.getErrorCode()
-                        : ErrorCode.SMARTTHINGS_STATUS_UNAVAILABLE;
-                log.warn("smartthings bulk status query skipped deviceId={} errorCode={}", deviceId, errorCode, e);
-                return null;
-            }
-        })).toList();
+        // 다른 스레드에서 조회해도 호출 출처가 이어지도록 감싼다
+        var futures = deviceIds.stream()
+                .map(deviceId -> CompletableFuture.supplyAsync(SmartThingsCallContext.propagate(() -> {
+                    try {
+                        var status = queryDeviceStatus(deviceId);
+                        return Map.entry(deviceId, status);
+                    } catch (Exception e) {
+                        var errorCode = e instanceof ErrorCodeException errorCodeException
+                                ? errorCodeException.getErrorCode()
+                                : ErrorCode.SMARTTHINGS_STATUS_UNAVAILABLE;
+                        log.warn("smartthings bulk status query skipped deviceId={} errorCode={}",
+                                deviceId,
+                                errorCode,
+                                e);
+                        return null;
+                    }
+                }))).toList();
 
         var results = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
                 .thenApply(v -> futures.stream().map(CompletableFuture::join).filter(entry -> entry != null)
