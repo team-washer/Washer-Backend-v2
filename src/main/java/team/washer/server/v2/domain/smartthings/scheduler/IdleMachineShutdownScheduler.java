@@ -7,6 +7,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import team.washer.server.v2.domain.reservation.service.CancelOverdueReservationService;
 import team.washer.server.v2.domain.smartthings.service.ShutdownIdleMachinesService;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallContext;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallSource;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsOperationTimePolicy;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
 
@@ -48,7 +50,7 @@ public class IdleMachineShutdownScheduler {
         }
 
         try {
-            cancelOverdueReservationService.execute();
+            SmartThingsCallContext.run(SmartThingsCallSource.LIFECYCLE, cancelOverdueReservationService::execute);
         } catch (Exception e) {
             log.error("reservation timeout check failed for RESERVED, skipping idle shutdown", e);
             return;
@@ -60,7 +62,7 @@ public class IdleMachineShutdownScheduler {
         }
 
         try {
-            shutdownIdleMachinesService.execute();
+            SmartThingsCallContext.run(SmartThingsCallSource.IDLE_SHUTDOWN, shutdownIdleMachinesService::execute);
         } catch (Exception e) {
             log.error("idle shutdown check failed", e);
         }

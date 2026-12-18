@@ -6,6 +6,8 @@ import org.springframework.stereotype.Component;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import team.washer.server.v2.domain.reservation.service.ProcessReservationLifecycleService;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallContext;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallSource;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsOperationTimePolicy;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
 
@@ -41,7 +43,7 @@ public class ReservationLifecycleScheduler {
         }
         try {
             log.debug("Starting reservation lifecycle processing");
-            processReservationLifecycleService.execute();
+            SmartThingsCallContext.run(SmartThingsCallSource.LIFECYCLE, processReservationLifecycleService::execute);
             log.debug("Reservation lifecycle processing completed");
         } catch (Exception e) {
             log.error("Reservation lifecycle processing failed", e);
