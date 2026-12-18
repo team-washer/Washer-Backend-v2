@@ -5,10 +5,14 @@ import org.springframework.context.annotation.Bean;
 import feign.Logger;
 import feign.Request;
 import feign.RequestInterceptor;
+import feign.RequestTemplate;
 import feign.Retryer;
 import feign.codec.EncodeException;
 import feign.codec.Encoder;
 import feign.codec.ErrorDecoder;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsApiCallCounter;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallContext;
+import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsCallSource;
 import team.washer.server.v2.global.thirdparty.smartthings.SmartThingsQuotaGuard;
 import team.washer.server.v2.global.thirdparty.smartthings.feign.SmartThingsApiException;
 import team.washer.server.v2.global.thirdparty.smartthings.feign.SmartThingsFeignErrorDecoder;
@@ -32,6 +36,7 @@ public class SmartThingsFeignConfig {
     public static final int MAX_RETRY_BACKOFF_MILLIS = 1000;
     public static final long MAX_REQUEST_LIFETIME_MILLIS = (long) MAX_ATTEMPTS
             * (CONNECT_TIMEOUT_MILLIS + READ_TIMEOUT_MILLIS) + (long) (MAX_ATTEMPTS - 1) * MAX_RETRY_BACKOFF_MILLIS;
+    private static final String DEVICE_COMMAND_PATH_SUFFIX = "/commands";
 
     @Bean
     public Request.Options smartThingsRequestOptions() {
@@ -49,18 +54,41 @@ public class SmartThingsFeignConfig {
     }
 
     /**
-     * 월 호출 한도 초과로 호출이 중단된 동안에는 API 요청을 보내지 않고 402와 같은 예외로 즉시 실패시킨다. 호출 계층은 실제 402
-     * 응답과 같은 오류 코드로 처리한다. 토큰 갱신이 막혀 한도가 풀린 뒤에도 호출하지 못하는 일이 없도록 OAuth 클라이언트에는 적용하지
-     * 않는다.
+     * SmartThings API 요청을 출처별로 세고, 월 호출 한도 초과로 호출이 중단된 동안에는 요청을 보내지 않고 402와 같은 예외로
+     * 즉시 실패시킨다. 호출 계층은 실제 402 응답과 같은 오류 코드로 처리한다. 토큰 갱신이 막혀 한도가 풀린 뒤에도 호출하지 못하는 일이
+     * 없도록 OAuth 클라이언트에는 적용하지 않는다.
+     *
+     * <p>
+     * Feign은 재시도할 때마다 인터셉터를 다시 거치므로 재시도 요청도 하나씩 센다. 출처는
+     * {@link SmartThingsCallContext}에서 읽고, 지정되지 않았으면 기기 명령은 {@code command}, 나머지는
+     * {@code other}로 센다.
+     * </p>
      */
     @Bean
-    public RequestInterceptor smartThingsQuotaGuardInterceptor(SmartThingsQuotaGuard quotaGuard) {
+    public RequestInterceptor smartThingsQuotaGuardInterceptor(SmartThingsQuotaGuard quotaGuard,
+            SmartThingsApiCallCounter callCounter) {
         return template -> {
             final var target = template.feignTarget();
-            if (target != null && API_CLIENT_NAME.equals(target.name()) && quotaGuard.isPaused()) {
+            if (target == null || !API_CLIENT_NAME.equals(target.name())) {
+                return;
+            }
+            final var source = resolveSource(template);
+            if (quotaGuard.isPaused()) {
+                callCounter.recordBlocked(source);
                 throw new SmartThingsApiException(402);
             }
+            callCounter.recordSent(source);
         };
+    }
+
+    private static SmartThingsCallSource resolveSource(final RequestTemplate template) {
+        return SmartThingsCallContext.current().orElseGet(
+                () -> isDeviceCommand(template) ? SmartThingsCallSource.COMMAND : SmartThingsCallSource.OTHER);
+    }
+
+    private static boolean isDeviceCommand(final RequestTemplate template) {
+        final var path = template.path();
+        return "POST".equals(template.method()) && path != null && path.endsWith(DEVICE_COMMAND_PATH_SUFFIX);
     }
 
     @Bean
